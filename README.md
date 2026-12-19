@@ -49,6 +49,7 @@ curl http://localhost:8080/v1/chat/completions \
 | `VISION` | `on` | Load the vision encoder (`off` saves ~1.7 GB of RAM and startup time) |
 | `VISION_ON_GPU` | `off` | `on` = faster image encoding but ~1.7 GB VRAM; won't fit with 3 × 256K |
 | `IMAGE_MAX_TOKENS` | `4096` | Max tokens per image |
+| `REASONING_EFFORT` | empty | Default effort for requests that don't send one (`low`…`xhigh`); empty = model default, `xhigh` for Glimmer 1.5. A request's own `reasoning_effort` wins |
 | `DRAFT` / `DRAFT_N_MAX` | `on` / `6` | DFlash-2 drafter and max drafted tokens per step |
 | `TEMPERATURE` / `TOP_P` / `TOP_K` | `1.0` / `0.95` / `64` | Server-side default sampling (Meta's recommendation); requests can override |
 | `GPU_ID` | `0` | GPU to use |

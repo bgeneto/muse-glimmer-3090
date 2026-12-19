@@ -21,6 +21,9 @@ args=(
 
 [[ -n "${API_KEY:-}" ]] && args+=(--api-key "$API_KEY")
 
+# Server-wide default reasoning effort; a request's own reasoning_effort still wins.
+[[ -n "${REASONING_EFFORT:-}" ]] && args+=(--reasoning-effort "$REASONING_EFFORT")
+
 if [[ "${VISION:-on}" == "on" ]]; then
   args+=(--mmproj "$M/${MMPROJ_FILE:-mmproj-Muse-Glimmer-1.5-30B-INT4.gguf}"
          --image-max-tokens "${IMAGE_MAX_TOKENS:-4096}")
@@ -39,6 +42,6 @@ fi
 # Official ghcr.io image keeps the binary in /app; the optional local build puts it on PATH.
 SERVER=${LLAMA_SERVER:-$(command -v llama-server || echo /app/llama-server)}
 echo "llama.cpp: $([ -f /BUILD_INFO ] && cat /BUILD_INFO || "$SERVER" --version 2>&1 | grep -m1 version)"
-echo "slots: $PARALLEL x $CTX_PER_SLOT tokens, kv=${KV_TYPE:-q8_0}, vision=${VISION:-on}, draft=${DRAFT:-on}"
+echo "slots: $PARALLEL x $CTX_PER_SLOT tokens, kv=${KV_TYPE:-q8_0}, vision=${VISION:-on}, draft=${DRAFT:-on}, effort=${REASONING_EFFORT:-model default}"
 # shellcheck disable=SC2086
 exec "$SERVER" "${args[@]}" ${EXTRA_ARGS:-}

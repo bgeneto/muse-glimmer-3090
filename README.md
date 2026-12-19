@@ -18,11 +18,11 @@ It is the winner of a head-to-head benchmark on the same machine (full report be
 git clone https://github.com/bgeneto/muse-glimmer-3090.git
 cd muse-glimmer-3090
 cp .env.example .env        # set API_KEY, and anything else you want to change
-docker compose up -d        # downloads ~19 GB of models on first run, builds llama.cpp (~10 min)
+docker compose up -d        # pulls the prebuilt llama.cpp image (~4 GB) and the models (~19 GB) on first run
 docker compose logs -f llama  # wait for "server is listening"
 ```
 
-Requirements: Linux or WSL2, NVIDIA driver with CUDA 13 support (≥ 580), Docker with the NVIDIA Container Toolkit, ~25 GB of disk.
+Requirements: Linux or WSL2, a recent NVIDIA driver (CUDA 12.8+), Docker with the NVIDIA Container Toolkit, ~25 GB of disk. Nothing is compiled: the server is the official prebuilt `ghcr.io/ggml-org/llama.cpp:server-cuda` image, pinned to the benchmarked build (b13499).
 
 ```bash
 curl http://localhost:8080/v1/chat/completions \
@@ -51,9 +51,9 @@ curl http://localhost:8080/v1/chat/completions \
 | `IMAGE_MAX_TOKENS` | `4096` | Max tokens per image |
 | `DRAFT` / `DRAFT_N_MAX` | `on` / `6` | DFlash-2 drafter and max drafted tokens per step |
 | `TEMPERATURE` / `TOP_P` / `TOP_K` | `1.0` / `0.95` / `64` | Server-side default sampling (Meta's recommendation); requests can override |
-| `GPU_ID`, `CUDA_ARCH` | `0`, `86` | GPU to use; `89` for RTX 40xx |
+| `GPU_ID` | `0` | GPU to use |
 | `MODELS_DIR` | `./models` | Where the GGUF files live |
-| `LLAMA_REF` | `055a5ff6d` | llama.cpp commit to build (the benchmarked one) |
+| `LLAMA_IMAGE` | `ghcr.io/ggml-org/llama.cpp:server-cuda-b13499` | Prebuilt llama.cpp image; use `…:server-cuda` for the latest build |
 | `EXTRA_ARGS` | — | Appended verbatim to `llama-server` |
 
 **VRAM budget** (peak, including ~0.9 GB used by the Windows desktop on this machine): 3 × 256K → **24.2 GB of 24.6 GB**; 2 × 256K → 22.3 GB. If you get out-of-memory errors (for example, a monitor on the same card), use `PARALLEL=2` or `CTX_PER_SLOT=196608`.
@@ -139,6 +139,27 @@ With sampling at temperature 1.0, long drafts are mostly rejected, so a shorter 
 - Not tested: vLLM (needs about 21 GB for weights + drafter + BF16 vision on one card, leaving no room for 256K), and Strata forks (no vision or tool calling on their Glimmer 1.5 servers).
 
 Raw results (one JSON per run, including server timings and draft statistics) are in [`results/`](results/); `tune-d<N>-r<run>.json` are the tuning runs.
+
+### Prebuilt image vs. local build
+
+The benchmarks above were run on a locally compiled llama.cpp (`055a5ff6d`, CUDA 13, sm_86 only). The repo now uses the official prebuilt image (`server-cuda-b13499`, CUDA 12). Re-checked with the same settings using [llm-quickbench](https://github.com/bgeneto/llm-quickbench) (`quick` profile, 67 items, temperature 0):
+
+| | Local build | Prebuilt image |
+|---|---|---|
+| Quality score | 95.9 | 96.6 |
+| Wall time | 661 s | 643 s |
+| Decode tok/s (median / token-weighted) | 159 / 145 | 150 / 139 |
+| Prefill tok/s, 32K prompt | 1,118 | 1,114 |
+
+Same quality and prefill; decode measured 4–6% lower but total time was 3% shorter (the two runs produced different amounts of text). Startup goes from a long compile to a ~4 GB image pull.
+
+## Building llama.cpp yourself (optional)
+
+Not needed and not faster: the prebuilt image already contains kernels for the RTX 3090 (sm_86), and every gain measured here comes from runtime settings (drafter length, KV type, slots, vision on CPU). Build only if you want to pin an arbitrary commit or apply patches:
+
+```bash
+docker compose -f compose.yaml -f compose.build.yaml up -d --build
+```
 
 ## Reproduce
 

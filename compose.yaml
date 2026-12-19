@@ -20,12 +20,10 @@ services:
         --local-dir /models
 
   llama:
-    build:
-      context: docker
-      args:
-        CUDA_ARCH: ${CUDA_ARCH:-86}
-        LLAMA_REF: ${LLAMA_REF:-055a5ff6d}
-    image: muse-glimmer-llama:sm${CUDA_ARCH:-86}
+    # Prebuilt official llama.cpp image (CUDA 12, all common GPU architectures). Pinned to the
+    # build that was benchmarked; set LLAMA_IMAGE to try a newer one. Nothing is compiled.
+    image: ${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda-b13499}
+    entrypoint: ["/bin/bash", "/entrypoint.sh"]
     container_name: muse-glimmer
     restart: unless-stopped
     depends_on:
@@ -35,6 +33,7 @@ services:
       - "${BIND_ADDR:-0.0.0.0}:${PORT:-8080}:8080"
     volumes:
       - ${MODELS_DIR:-./models}:/models:ro
+      - ./docker/entrypoint.sh:/entrypoint.sh:ro
     env_file: .env
     shm_size: 2g
     deploy:

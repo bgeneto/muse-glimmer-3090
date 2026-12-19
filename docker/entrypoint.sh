@@ -36,7 +36,9 @@ fi
 
 [[ "${KV_UNIFIED:-off}" == "on" ]] && args+=(--kv-unified)
 
-echo "llama.cpp: $(cat /BUILD_INFO)"
+# Official ghcr.io image keeps the binary in /app; the optional local build puts it on PATH.
+SERVER=${LLAMA_SERVER:-$(command -v llama-server || echo /app/llama-server)}
+echo "llama.cpp: $([ -f /BUILD_INFO ] && cat /BUILD_INFO || "$SERVER" --version 2>&1 | grep -m1 version)"
 echo "slots: $PARALLEL x $CTX_PER_SLOT tokens, kv=${KV_TYPE:-q8_0}, vision=${VISION:-on}, draft=${DRAFT:-on}"
 # shellcheck disable=SC2086
-exec llama-server "${args[@]}" ${EXTRA_ARGS:-}
+exec "$SERVER" "${args[@]}" ${EXTRA_ARGS:-}

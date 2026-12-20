@@ -1,12 +1,12 @@
-# Optional: compile llama.cpp yourself instead of using the prebuilt image
+# Optional, ENGINE=llamacpp only: compile llama.cpp yourself instead of using the prebuilt image
 # (only needed to pin an arbitrary commit or apply patches; it is NOT faster).
 #   docker compose -f compose.yaml -f compose.build.yaml up -d --build
 services:
-  llama:
+  server:
     build:
       context: docker
+      dockerfile: Dockerfile.llamacpp-source
       args:
         CUDA_ARCH: ${CUDA_ARCH:-86}
         LLAMA_REF: ${LLAMA_REF:-055a5ff6d}
     image: muse-glimmer-llama:sm${CUDA_ARCH:-86}
-    entrypoint: ["/usr/local/bin/entrypoint.sh"]

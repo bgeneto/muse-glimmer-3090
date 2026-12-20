@@ -1,0 +1,19 @@
+# syntax=docker/dockerfile:1.7
+# vLLM day-0 Muse Glimmer image + one small Python patch so it can load the INT4 checkpoint on Ampere.
+# Nothing is compiled; the build only applies a text diff.
+#
+# The patch (Apache-2.0) adds the per-group offset used by Meta's INT4 weights to vLLM's compressed-tensors
+# WNA16 path. Source: github.com/guilhermedemelocabral/muse-glimmer-1.5-int4-vllm-ampere (vllm-patch/0001),
+# pinned to a commit and verified by checksum.
+ARG VLLM_IMAGE=vllm/vllm-openai:muse-glimmer-15
+FROM ${VLLM_IMAGE}
+
+ADD --checksum=sha256:be332d3d94481c8f107e6083d8b915d28eb7a9cbc012490bc93a0a6aaf7caac7 \
+    https://raw.githubusercontent.com/guilhermedemelocabral/muse-glimmer-1.5-int4-vllm-ampere/2d390dbbfe2bd27c0fff12628ebcb1bb94b91d20/vllm-patch/0001-wna16-per-group-offset.diff \
+    /tmp/0001-wna16-per-group-offset.diff
+
+RUN set -eux; \
+    command -v patch >/dev/null || { apt-get update; apt-get install -y --no-install-recommends patch; rm -rf /var/lib/apt/lists/*; }; \
+    site="$(python3 -c 'import os, vllm; print(os.path.dirname(os.path.dirname(vllm.__file__)))')"; \
+    patch -d "$site" -p1 < /tmp/0001-wna16-per-group-offset.diff; \
+    python3 -c 'import vllm; print("vLLM", vllm.__version__)' > /BUILD_INFO

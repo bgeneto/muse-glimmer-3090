@@ -1,0 +1,4 @@
+# Thin wrapper around the prebuilt official llama.cpp image: nothing is compiled.
+# The entrypoint is mounted by compose.yaml.
+ARG LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda-b13499
+FROM ${LLAMA_IMAGE}

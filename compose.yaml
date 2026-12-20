@@ -1,28 +1,32 @@
 name: muse-glimmer
 
+# ENGINE in .env is the only switch: llamacpp (default) or vllm. `docker compose up -d` then downloads that
+# engine's models, builds its image (tagged muse-glimmer:<engine>, so switching back and forth needs no
+# --build) and starts it. Both engines read the same .env variables; docker/entrypoint.sh translates them.
+# Only after changing LLAMA_IMAGE or VLLM_IMAGE: docker compose up -d --build
+
 services:
-  # Downloads Meta's official GGUF files (skips files already present).
+  # Downloads the model files the selected engine needs (skips files already present).
   download:
     image: python:3.12-slim
     volumes:
       - ${MODELS_DIR:-./models}:/models
+      - ./docker/download.sh:/download.sh:ro
+    env_file: .env
     environment:
       HF_TOKEN: ${HF_TOKEN:-}
-    command:
-      - sh
-      - -c
-      - >
-        pip install -q --root-user-action=ignore "huggingface_hub[hf_xet]>=0.34" &&
-        hf download meta-models/Muse-Glimmer-1.5-30B-GGUF
-        Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
-        mmproj-Muse-Glimmer-1.5-30B-INT4.gguf
-        dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
-        --local-dir /models
+    command: ["sh", "/download.sh"]
 
-  llama:
-    # Prebuilt official llama.cpp image (CUDA 12, all common GPU architectures). Pinned to the
-    # build that was benchmarked; set LLAMA_IMAGE to try a newer one. Nothing is compiled.
-    image: ${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda-b13499}
+  server:
+    # Thin image on top of the prebuilt engine image (llama.cpp: as is; vLLM: plus a one-file Python patch).
+    # Nothing is compiled, so the build takes seconds.
+    build:
+      context: docker
+      dockerfile: Dockerfile.${ENGINE:-llamacpp}
+      args:
+        LLAMA_IMAGE: ${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda-b13499}
+        VLLM_IMAGE: ${VLLM_IMAGE:-vllm/vllm-openai:muse-glimmer-15}
+    image: muse-glimmer:${ENGINE:-llamacpp}
     entrypoint: ["/bin/bash", "/entrypoint.sh"]
     container_name: muse-glimmer
     restart: unless-stopped
@@ -34,8 +38,12 @@ services:
     volumes:
       - ${MODELS_DIR:-./models}:/models:ro
       - ./docker/entrypoint.sh:/entrypoint.sh:ro
+      # vLLM's torch.compile / Triton cache (makes restarts faster); unused by llama.cpp
+      - ${CACHE_DIR:-./cache}:/root/.cache
     env_file: .env
-    shm_size: 2g
+    environment:
+      ENGINE: ${ENGINE:-llamacpp}
+    ipc: host
     deploy:
       resources:
         reservations:
@@ -44,8 +52,9 @@ services:
               device_ids: ["${GPU_ID:-0}"]
               capabilities: [gpu]
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      # llama.cpp image has curl, vLLM image has python3
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health || python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8080/health')\""]
       interval: 10s
       timeout: 5s
       retries: 60
-      start_period: 60s
+      start_period: 300s

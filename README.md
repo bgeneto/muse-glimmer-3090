@@ -2,7 +2,7 @@
 
 A self-contained Docker setup that serves Meta's **Muse Glimmer 1.5 30B** on one 24 GB RTX 3090 with:
 
-- **3 concurrent streams × 256K context each** (786,432-token KV pool, q8_0)
+- **3 concurrent streams**, context sized automatically to the free VRAM by default (benchmarked at a fixed **3 × 256K**, 786,432-token q8_0 KV pool)
 - **Vision** (image input; encoder on CPU so it costs 0 VRAM)
 - **Tool calling** (parallel calls + tool-result round trip)
 - **Structured output** (strict `json_schema`, grammar-enforced)
@@ -12,17 +12,21 @@ A self-contained Docker setup that serves Meta's **Muse Glimmer 1.5 30B** on one
 
 It is the winner of a head-to-head benchmark on the same machine (full report below): **llama.cpp** with **Meta's official INT4 (QAT) Q4_K GGUF**, beating Magnitude 0.3.41 and a 3-bit IQ3_XXS quant.
 
+**vLLM is also available as a second engine.** One variable in `.env` picks it: `ENGINE=llamacpp` (default) or `ENGINE=vllm`. The rest of `.env` stays the same and is translated for each engine. vLLM decodes ~20–30% faster but holds a smaller KV pool (see [Choosing the engine](#choosing-the-engine-llamacpp-or-vllm)).
+
 ## Quick start
 
 ```bash
 git clone https://github.com/bgeneto/muse-glimmer-3090.git
 cd muse-glimmer-3090
 cp .env.example .env        # set API_KEY, and anything else you want to change
-docker compose up -d        # pulls the prebuilt llama.cpp image (~4 GB) and the models (~19 GB) on first run
-docker compose logs -f llama  # wait for "server is listening"
+docker compose up -d        # downloads the models and the engine image on first run
+docker compose logs -f server  # llama.cpp: "server is listening"; vLLM: "Application startup complete"
 ```
 
-Requirements: Linux or WSL2, a recent NVIDIA driver (CUDA 12.8+), Docker with the NVIDIA Container Toolkit, ~25 GB of disk. Nothing is compiled: the server is the official prebuilt `ghcr.io/ggml-org/llama.cpp:server-cuda` image, pinned to the benchmarked build (b13499).
+To switch engines, change `ENGINE` in `.env` and run `docker compose up -d` again. Each engine gets its own image tag (`muse-glimmer:llamacpp`, `muse-glimmer:vllm`) and its own model files, so switching back and forth downloads and builds nothing new after the first time. The image "build" only wraps the prebuilt engine image (for vLLM it also applies a one-file Python patch), so it takes seconds.
+
+Requirements: Linux or WSL2, a recent NVIDIA driver (CUDA 12.8+), Docker with the NVIDIA Container Toolkit, ~25 GB of disk. Nothing is compiled: llama.cpp is the official prebuilt `ghcr.io/ggml-org/llama.cpp:server-cuda` image, pinned to the benchmarked build (b13499); vLLM is the day-0 `vllm/vllm-openai:muse-glimmer-15` image (CUDA 13, so it needs a driver that supports CUDA 13).
 
 ```bash
 curl http://localhost:8080/v1/chat/completions \
@@ -34,30 +38,64 @@ curl http://localhost:8080/v1/chat/completions \
 - Base URL: `http://HOST:8080/v1` · model name: `muse-glimmer-1.5` (`MODEL_ALIAS`)
 - Reasoning: `reasoning_effort` = `low` | `medium` | `high` | `xhigh` (model default `xhigh`). Use `high`/`xhigh` for coding and agents, `low` for snappy replies.
 - Images: standard OpenAI `image_url` content parts (data URIs work).
-- Metrics: `http://HOST:8080/metrics` (Prometheus), slots: `/slots`.
+- Metrics: `http://HOST:8080/metrics` (Prometheus, both engines); llama.cpp also has `/slots`.
 
 ## Configuration (`.env`)
 
+Both engines read the same variables. Where an engine has no equivalent, the variable is ignored and the startup log says so.
+
 | Variable | Default | What it does |
 |---|---|---|
+| `ENGINE` | `llamacpp` | Inference engine: `llamacpp` or `vllm`. The only setting needed to switch |
 | `API_KEY` | `change-me` | Bearer key; empty disables auth |
 | `PORT` / `BIND_ADDR` | `8080` / `0.0.0.0` | Published port / interface (`127.0.0.1` = local only) |
-| `PARALLEL` | `3` | Concurrent streams (slots) |
-| `CTX_PER_SLOT` | `262144` | Context per stream; KV pool = `PARALLEL × CTX_PER_SLOT` |
-| `KV_TYPE` | `q8_0` | KV cache type (`f16`, `q8_0`, `q4_0`) |
-| `KV_UNIFIED` | `off` | `on` = one shared KV pool and prompt sharing between slots |
-| `VISION` | `on` | Load the vision encoder (`off` saves ~1.7 GB of RAM and startup time) |
-| `VISION_ON_GPU` | `off` | `on` = faster image encoding but ~1.7 GB VRAM; won't fit with 3 × 256K |
-| `IMAGE_MAX_TOKENS` | `4096` | Max tokens per image |
+| `PARALLEL` | `3` | Concurrent streams (llama.cpp slots; vLLM `--max-num-seqs`) |
+| `CTX_PER_SLOT` | `auto` | Max context per stream. `auto` = the largest that fits in VRAM (llama.cpp: `--fit on` without `--ctx-size`, total split across slots, 3 × 279K on the test card; vLLM: `--max-model-len auto` over its KV pool, 330K on the test card). A number fixes it: llama.cpp then reserves `PARALLEL × CTX_PER_SLOT`, vLLM uses it as `--max-model-len` with one shared pool. The benchmarks used `262144` |
+| `FIT_MARGIN_MIB` | `2048` | llama.cpp with `CTX_PER_SLOT=auto`: VRAM left free (`--fit-target`). With llama.cpp's 1 GB default the card ended up ~0.3 GB from full (the fit can't measure the drafter) and decoded 6–12% slower; 2 GB gave 3 × 279K tokens at full speed |
+| `KV_TYPE` | `q8_0` | KV cache type: `q8_0` (vLLM: fp8), `f16` (vLLM: bf16), `q4_0` (llama.cpp only; vLLM falls back to fp8) |
+| `KV_UNIFIED` | `off` | llama.cpp: `on` = one shared KV pool and prompt sharing between slots (vLLM always works this way) |
+| `VISION` | `on` | Load the vision encoder (`off` saves memory and startup time) |
+| `VISION_ON_GPU` | `off` | llama.cpp: `on` = faster image encoding but ~1.7 GB VRAM; won't fit with 3 × 256K. vLLM always encodes on the GPU |
+| `IMAGE_MAX_TOKENS` | `4096` | llama.cpp: max tokens per image |
+| `VLLM_MAX_IMAGES` | `2` | vLLM: max images per request |
 | `REASONING_EFFORT` | empty | Default effort for requests that don't send one (`low`…`xhigh`); empty = model default, `xhigh` for Glimmer 1.5. A request's own `reasoning_effort` wins |
-| `DRAFT` / `DRAFT_N_MAX` | `on` / `6` | DFlash-2 drafter and max drafted tokens per step |
+| `DRAFT` / `DRAFT_N_MAX` | `on` / engine default | DFlash-2 drafter and max drafted tokens per step; empty = 6 on llama.cpp, 7 on vLLM (the tested values) |
 | `TEMPERATURE` / `TOP_P` / `TOP_K` | `1.0` / `0.95` / `64` | Server-side default sampling (Meta's recommendation); requests can override |
 | `GPU_ID` | `0` | GPU to use |
-| `MODELS_DIR` | `./models` | Where the GGUF files live |
-| `LLAMA_IMAGE` | `ghcr.io/ggml-org/llama.cpp:server-cuda-b13499` | Prebuilt llama.cpp image; use `…:server-cuda` for the latest build |
-| `EXTRA_ARGS` | — | Appended verbatim to `llama-server` |
+| `MODELS_DIR` | `./models` | Where the model files live (each engine downloads its own) |
+| `CACHE_DIR` | `./cache` | vLLM compile cache; makes restarts faster |
+| `LLAMA_IMAGE` | `ghcr.io/ggml-org/llama.cpp:server-cuda-b13499` | Prebuilt llama.cpp image; use `…:server-cuda` for the latest build (then `docker compose up -d --build`) |
+| `VLLM_IMAGE` | `vllm/vllm-openai:muse-glimmer-15` | vLLM image (day-0, vLLM 0.36 nightly) |
+| `VLLM_GPU_UTIL` | — (0.92) | vLLM: fraction of VRAM it may use; the KV pool gets what is left after weights, activations and CUDA graphs (0.92 → ~330K tokens on the test card) |
+| `VLLM_KV_CACHE_MEMORY` | — | vLLM: fixed KV budget in bytes instead (`3200000000` ≈ 359K tokens also worked on the test card) |
+| `VLLM_MAX_BATCHED_TOKENS` | `2048` | vLLM prefill chunk; larger needs more activation memory |
+| `EXTRA_ARGS` | — | Appended verbatim to `llama-server` / `vllm serve` |
 
-**VRAM budget** (peak, including ~0.9 GB used by the Windows desktop on this machine): 3 × 256K → **24.2 GB of 24.6 GB**; 2 × 256K → 22.3 GB. If you get out-of-memory errors (for example, a monitor on the same card), use `PARALLEL=2` or `CTX_PER_SLOT=196608`.
+**VRAM budget** with llama.cpp and a fixed context (peak, including ~0.9 GB used by the Windows desktop on this machine): 3 × 256K → **24.2 GB of 24.6 GB**; 2 × 256K → 22.3 GB. With `CTX_PER_SLOT=auto` each engine checks the free VRAM at startup and logs the context it picked (llama.cpp: `n_ctx`/`n_ctx_seq`; vLLM: "GPU KV cache size" and the fitted max model length). If a fixed value gives out-of-memory errors (for example, a monitor on the same card), lower it or go back to `auto`.
+
+## Choosing the engine: llama.cpp or vLLM
+
+| | `ENGINE=llamacpp` | `ENGINE=vllm` |
+|---|---|---|
+| Model files | Meta's INT4 Q4_K GGUF + DFlash-2 GGUF + mmproj (~19 GB) | [GuilhermeCBR/Muse-Glimmer-1.5-30B-INT4-vLLM](https://huggingface.co/GuilhermeCBR/Muse-Glimmer-1.5-30B-INT4-vLLM) + its drafter (~17 GB): Meta's INT4 weights re-laid-out for vLLM's Marlin kernels, codes reused byte for byte |
+| Context with `CTX_PER_SLOT=auto` (test card) | 3 slots × 279K tokens (837K total) | One shared pool of 330K tokens; one request can use all of it, 3 streams share it |
+| Code, 1 stream (temp 0) | 111 tok/s | 132 tok/s |
+| Code, 3 streams, aggregate | 183 tok/s | 239 tok/s |
+| Prefill (30K → 62K prompt) | ~1,460 → 1,900 tok/s | ~1,300 → 1,710 tok/s |
+| Vision · tools · JSON schema | ✅ ✅ ✅ | ✅ ✅ ✅ (JSON-schema requests answer without reasoning) |
+| Vision encoder | CPU (0 VRAM) | GPU |
+| Maturity | Official release image | Nightly day-0 image + community checkpoint + a one-file patch |
+
+Same RTX 3090 (262.5 W), measured 2026-12-19 with temperature 0, `reasoning_effort: low`, 768 output tokens. Neither engine slows down sharply with long context when the model writes new text: a coding task after 62K tokens of unrelated text still decoded at 107 (llama.cpp) and 121 (vLLM) tok/s.
+
+Pick **vLLM** for 2–3 users with short to medium contexts; pick **llama.cpp** if several requests need close to 256K tokens at the same time.
+
+Notes on the vLLM setup:
+
+- The official vLLM recipe targets Blackwell, Hopper and AMD only. Meta's INT4 package needs a small Python patch (vllm-patch/0001 from [muse-glimmer-1.5-int4-vllm-ampere](https://github.com/guilhermedemelocabral/muse-glimmer-1.5-int4-vllm-ampere), Apache-2.0), which `docker/Dockerfile.vllm` downloads from a pinned commit, checks by SHA-256 and applies at build time. Its patch 0002 is already in vLLM 0.36.
+- `--disable-extensible-kv-cache` is on unless `VLLM_KV_CACHE_MEMORY` is set. This build's default "extensible" KV cache keeps ~2.5 GB for transient activations after warmup and left 0.3 GB (about 3K tokens) for the KV cache on a 24 GB card.
+- `--structured-outputs-config '{"enable_in_reasoning":true}'` is always on. Without it, the day-0 Muse reasoning parser never reports the end of reasoning for normal answers, and `json_schema` requests are silently not enforced.
+- `REASONING_EFFORT` maps to `--default-chat-template-kwargs`; `TEMPERATURE`/`TOP_P`/`TOP_K` map to `--override-generation-config`.
 
 ## Benchmark report
 
@@ -137,7 +175,7 @@ With sampling at temperature 1.0, long drafts are mostly rejected, so a shorter 
 - **Magnitude's IQ3_XXS quant** (11.3 GB) frees ~3.5 GB of VRAM but decodes roughly 15–30% slower than Q4_K on Ampere (IQ-quant dequantization costs more compute), so the extra memory isn't worth it here.
 - **Speculative decoding**: with Meta's suggested 15 draft tokens, only 19% (code) and 7% (prose) of drafted tokens were accepted at temperature 1.0. Cutting it to 6 raised acceptance to 47% / 18% and throughput by 21–37%. Code is still ~1.8× faster than prose because it is more predictable.
 - **Power limit**: this RTX 3090 is capped at 262.5 W. At the default 350–390 W expect noticeably higher numbers.
-- Not tested: vLLM (needs about 21 GB for weights + drafter + BF16 vision on one card, leaving no room for 256K), and Strata forks (no vision or tool calling on their Glimmer 1.5 servers).
+- vLLM was not part of this first round (the official recipe has no Ampere path); it was added later with a community INT4 checkpoint, see [Choosing the engine](#choosing-the-engine-llamacpp-or-vllm). Strata forks were not tested (no vision or tool calling on their Glimmer 1.5 servers).
 
 Raw results (one JSON per run, including server timings and draft statistics) are in [`results/`](results/); `tune-d<N>-r<run>.json` are the tuning runs.
 
@@ -156,7 +194,7 @@ Same quality and prefill; decode measured 4–6% lower but total time was 3% sho
 
 ## Building llama.cpp yourself (optional)
 
-Not needed and not faster: the prebuilt image already contains kernels for the RTX 3090 (sm_86), and every gain measured here comes from runtime settings (drafter length, KV type, slots, vision on CPU). Build only if you want to pin an arbitrary commit or apply patches:
+`ENGINE=llamacpp` only. Not needed and not faster: the prebuilt image already contains kernels for the RTX 3090 (sm_86), and every gain measured here comes from runtime settings (drafter length, KV type, slots, vision on CPU). Build only if you want to pin an arbitrary commit or apply patches:
 
 ```bash
 docker compose -f compose.yaml -f compose.build.yaml up -d --build
@@ -172,4 +210,4 @@ Set `LONG_TOKENS=0` to skip the 5-minute long-context test.
 
 ## License
 
-Model weights: Apache 2.0 (Meta). llama.cpp: MIT.
+Model weights: Apache 2.0 (Meta). llama.cpp: MIT. vLLM and the applied vLLM patch: Apache 2.0. INT4-vLLM checkpoint: see its model card.

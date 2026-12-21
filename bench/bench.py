@@ -7,7 +7,7 @@ and a long-context needle test. Writes one JSON file with everything.
 usage: bench.py --url http://localhost:8080/v1 --key bench --name cfg1 \
                 --streams 1,2,3 --long-tokens 240000 --out results/cfg1.json
 """
-import argparse, asyncio, base64, io, json, random, statistics, time
+import argparse, asyncio, base64, io, json, os, random, statistics, time
 
 import httpx
 from jsonschema import validate
@@ -163,10 +163,11 @@ async def check_json(cl):
     return {"pass": all(res), "runs": res, "last": txt[:200]}
 
 
-async def speed(cl, n, prompt, max_tokens):
+async def speed(cl, n, prompt, max_tokens, temperature=None):
     msgs = [{"role": "user", "content": prompt}]
+    kw = {} if temperature is None else {"temperature": temperature}
     t0 = time.perf_counter()
-    rs = await asyncio.gather(*[cl.stream(msgs, max_tokens=max_tokens) for _ in range(n)])
+    rs = await asyncio.gather(*[cl.stream(msgs, max_tokens=max_tokens, **kw) for _ in range(n)])
     wall = time.perf_counter() - t0
     tot = sum(r["completion_tokens"] for r in rs)
     return {"streams": n,
@@ -198,6 +199,26 @@ async def long_ctx(cl, target_tokens):
             "server_timings": st}
 
 
+async def echo_probe(cl, cache):
+    """Echo cliff (llama.cpp #35260): decode tps on verbatim book text as the prompt grows."""
+    if not os.path.exists(cache):
+        r = await cl.c.get("https://www.gutenberg.org/files/1661/1661-0.txt", follow_redirects=True)
+        r.raise_for_status(); open(cache, "wb").write(r.content)
+    text = open(cache, encoding="utf-8", errors="replace").read()
+    res = []
+    for extra in (0, 8000, 24000):
+        body = text[300000 - 6000 - extra:300000]
+        r = await cl.stream([{"role": "user", "content": body}], max_tokens=256, temperature=0)
+        st = r.get("server_timings") or {}
+        res.append({"extra_chars": extra, "prompt_tokens": r["prompt_tokens"] or st.get("prompt_n"),
+                    "decode_tps": round(r["decode_tps"], 1) if r["decode_tps"] else None,
+                    "completion_tokens": r["completion_tokens"],
+                    "draft_n": st.get("draft_n"), "draft_n_accepted": st.get("draft_n_accepted"),
+                    "server_timings": st})
+        print("echo_probe", json.dumps(res[-1])[:400], flush=True)
+    return res
+
+
 async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://localhost:8080/v1")
@@ -210,12 +231,18 @@ async def main():
     ap.add_argument("--long-tokens", type=int, default=240000)
     ap.add_argument("--out", required=True)
     ap.add_argument("--only-long", action="store_true")
-    ap.add_argument("--effort-mode", default="both", choices=["both", "kwargs", "field"])
+    ap.add_argument("--effort-mode", default="both", choices=["both", "kwargs", "field", "none"])
+    ap.add_argument("--temperature", type=float, default=None,
+                    help="sampling temperature for the speed runs (default: server default)")
+    ap.add_argument("--echo-probe", action="store_true", help="run only the echo-cliff probe")
+    ap.add_argument("--no-features", action="store_true", help="skip the vision/tools/json_schema checks")
+    ap.add_argument("--kinds", default="code,prose", help="speed prompts to run: code, prose or both")
     a = ap.parse_args()
     global EFFORT_MODE
     EFFORT_MODE = a.effort_mode
     cl = Client(a.url, a.key, a.model, a.effort)
-    out = {"name": a.name, "time": time.strftime("%Y-%m-%d %H:%M:%S")}
+    out = {"name": a.name, "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+           "temperature": a.temperature}
 
     async def safe(k, coro):
         try:
@@ -224,19 +251,26 @@ async def main():
             out[k] = {"pass": False, "error": repr(e)[:500]}
         print(k, json.dumps(out[k])[:400], flush=True)
 
+    if a.echo_probe:
+        cache = os.path.join(os.path.dirname(os.path.abspath(a.out)), "pg1661.txt")
+        await safe("echo_probe", echo_probe(cl, cache))
+        json.dump(out, open(a.out, "w"), indent=2)
+        await cl.c.aclose(); return
     if a.only_long:
         await safe("long_context", long_ctx(cl, a.long_tokens))
         old = json.load(open(a.out)) if __import__("os").path.exists(a.out) else {}
         old["long_context"] = out["long_context"]; json.dump(old, open(a.out, "w"), indent=2)
         await cl.c.aclose(); return
-    await safe("vision", check_vision(cl))
-    await safe("tools", check_tools(cl))
-    await safe("json_schema", check_json(cl))
+    if not a.no_features:
+        await safe("vision", check_vision(cl))
+        await safe("tools", check_tools(cl))
+        await safe("json_schema", check_json(cl))
     await cl.stream([{"role": "user", "content": "hi"}], max_tokens=32)  # warmup
     out["speed"] = {}
-    for kind, prompt in (("code", CODE_PROMPT), ("prose", PROSE_PROMPT)):
+    kinds = a.kinds.split(",")
+    for kind, prompt in [(k, p) for k, p in (("code", CODE_PROMPT), ("prose", PROSE_PROMPT)) if k in kinds]:
         for n in [int(x) for x in a.streams.split(",")]:
-            await safe(f"_{kind}{n}", speed(cl, n, prompt, a.max_tokens))
+            await safe(f"_{kind}{n}", speed(cl, n, prompt, a.max_tokens, a.temperature))
             out["speed"][f"{kind}_x{n}"] = out.pop(f"_{kind}{n}")
     if a.long_tokens:
         await safe("long_context", long_ctx(cl, a.long_tokens))

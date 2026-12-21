@@ -26,6 +26,8 @@ services:
       args:
         LLAMA_IMAGE: ${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda-b13499}
         VLLM_IMAGE: ${VLLM_IMAGE:-vllm/vllm-openai:muse-glimmer-15}
+        # strata only: off = no torch/torchvision in the image (~5 GB smaller, no image input)
+        STRATA_VISION: ${STRATA_VISION:-on}
     image: muse-glimmer:${ENGINE:-llamacpp}
     entrypoint: ["/bin/bash", "/entrypoint.sh"]
     container_name: muse-glimmer

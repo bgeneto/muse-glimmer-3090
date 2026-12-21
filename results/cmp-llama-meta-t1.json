@@ -1,0 +1,95 @@
+{
+  "name": "cmp-llama-meta-t1",
+  "time": "2026-12-21 04:41:27",
+  "temperature": 1.0,
+  "speed": {
+    "code_x1": {
+      "streams": 1,
+      "per_stream_tps": [
+        77.7
+      ],
+      "aggregate_tps": 76.3,
+      "ttft_s": [
+        0.12
+      ],
+      "tokens": [
+        512
+      ],
+      "server_timings": [
+        {
+          "cache_n": 179,
+          "prompt_n": 5,
+          "prompt_ms": 64.139,
+          "prompt_per_token_ms": 12.8278,
+          "prompt_per_second": 77.95568998581207,
+          "predicted_n": 512,
+          "predicted_ms": 6631.066,
+          "predicted_per_token_ms": 12.9766457925636,
+          "predicted_per_second": 77.0615162026739,
+          "draft_n": 1203,
+          "draft_n_accepted": 309
+        }
+      ]
+    },
+    "code_x3": {
+      "streams": 3,
+      "per_stream_tps": [
+        58.1,
+        47.8,
+        49.7
+      ],
+      "aggregate_tps": 140.3,
+      "ttft_s": [
+        0.23,
+        0.23,
+        0.22
+      ],
+      "tokens": [
+        512,
+        512,
+        512
+      ],
+      "server_timings": [
+        {
+          "cache_n": 179,
+          "prompt_n": 5,
+          "prompt_ms": 138.197,
+          "prompt_per_token_ms": 27.639400000000002,
+          "prompt_per_second": 36.18023546097238,
+          "predicted_n": 512,
+          "predicted_ms": 8878.861,
+          "predicted_per_token_ms": 17.375461839530335,
+          "predicted_per_second": 57.55242705117244,
+          "draft_n": 876,
+          "draft_n_accepted": 364
+        },
+        {
+          "cache_n": 179,
+          "prompt_n": 5,
+          "prompt_ms": 134.542,
+          "prompt_per_token_ms": 26.9084,
+          "prompt_per_second": 37.16311635028467,
+          "predicted_n": 512,
+          "predicted_ms": 10780.029,
+          "predicted_per_token_ms": 21.095947162426615,
+          "predicted_per_second": 47.402469882038346,
+          "draft_n": 1080,
+          "draft_n_accepted": 331
+        },
+        {
+          "cache_n": 148,
+          "prompt_n": 36,
+          "prompt_ms": 141.744,
+          "prompt_per_token_ms": 3.937333333333333,
+          "prompt_per_second": 253.97900440230273,
+          "predicted_n": 512,
+          "predicted_ms": 10353.266,
+          "predicted_per_token_ms": 20.260794520547943,
+          "predicted_per_second": 49.356405988216665,
+          "draft_n": 990,
+          "draft_n_accepted": 344
+        }
+      ]
+    }
+  }
+}

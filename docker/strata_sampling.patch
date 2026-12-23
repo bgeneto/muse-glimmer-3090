@@ -1,0 +1,1063 @@
+Speculative sampling for Strata's glimmer15 engine (temperature > 0 keeps DFlash-2 on)
+=====================================================================================
+
+Applies on top of engine/src/glimmer15 of https://github.com/alesha-pro/Strata at commit
+bf172658fe448c9697a03ee63ec41270eeee2924 (branch muse-glimmer15-sm86). Paths below are relative
+to engine/src/glimmer15; docker/Dockerfile.strata applies it with
+`git apply --directory=engine/src/glimmer15`.
+
+Upstream decodes serially (about half the speed) as soon as temperature > 0. This patch keeps the
+speculative graph on for sampled requests with one GPU, a drafter and 1 <= top_k <= 256:
+  * the verify head also writes the 16 rows of soft-capped logits (glimmer/draft/sample.cu), and a
+    GPU sampler replaces the per-row argmax by a draw from the filtered distribution
+    (top_k, then min_p, then top_p, temperature; lossless because the drafter is deterministic
+    given the prefix and `accept` keeps the drafted tokens that equal the samples);
+  * every output token uses one uniform from a counter-based generator keyed by (seed, absolute
+    position), so a request with a seed gives the same text with and without speculation;
+  * everything else (top_k 0 or > 256, several GPUs, --no-draft) still decodes serially on the
+    host, as upstream does. GLIMMER_SAMPLE_SPEC=0 (environment) or "sample_spec": false (request)
+    forces the serial path for A/B tests;
+  * tests: tests/test_sample_host.cpp (CPU, run by ctest as `sample_host`) and
+    tests/test_sample.cu (GPU, built as `test_sample`, run it on an sm_86 card).
+The final runner record gains `mode` (graph|serial) and `sampler` (gpu|host|argmax).
+
+Licence: upstream is MIT, "Copyright (c) 2026 Niko1221 and the Strata contributors"
+(LICENSE at the repository root and the identical engine/src/glimmer15/LICENSE). This patch is
+offered under the same MIT licence.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 614e3a7..e6c13dd 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -24,6 +24,9 @@ target_include_directories(glimmer_host PUBLIC . PRIVATE ${JSON_INCLUDE})
+ add_executable(test_requests tests/test_requests.cpp)
+ target_link_libraries(test_requests PRIVATE glimmer_host)
+ add_test(NAME requests COMMAND test_requests)
++add_executable(test_sample_host tests/test_sample_host.cpp)
++target_link_libraries(test_sample_host PRIVATE glimmer_host)
++add_test(NAME sample_host COMMAND test_sample_host)
+ add_test(NAME layout COMMAND check_layout)
+ set_tests_properties(layout PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2;CUDA_VISIBLE_DEVICES=")
+ if(MODELS)
+@@ -79,7 +82,7 @@ endif()
+ if(GLIMMER_CUDA)
+   set(de_objects)
+   file(GLOB de_headers CONFIGURE_DEPENDS glimmer/draft/*.hpp glimmer/tp/*.hpp)
+-  foreach(src glimmer/draft/dflash_engine glimmer/draft/spec_commit glimmer/selector/selector_sm86 glimmer/tp/tp_collectives tests/test_block_de)
++  foreach(src glimmer/draft/dflash_engine glimmer/draft/spec_commit glimmer/draft/sample glimmer/selector/selector_sm86 glimmer/tp/tp_collectives tests/test_block_de)
+     get_filename_component(obj ${src} NAME)
+     add_custom_command(OUTPUT ${obj}.o COMMAND ${NVCC} ${flags} -O3 -I${JSON_INCLUDE} -c ${CMAKE_CURRENT_SOURCE_DIR}/${src}.cu -o ${obj}.o DEPENDS ${src}.cu ${de_headers} ${attn_headers} glimmer/kernels/linear.cuh glimmer/kernels/norm_internal.cuh glimmer/kernels/float_norm.cuh glimmer/runtime/graph.cuh)
+     list(APPEND de_objects ${obj}.o)
+@@ -137,11 +140,18 @@ if(GLIMMER_CUDA)
+       add_test(NAME attention_int8 COMMAND ${CMAKE_CURRENT_BINARY_DIR}/test_attention)
+     endif()
+   endif()
++  # GPU sampler test: compares glimmer::sample::draw with a long double host reference and Options::sample.
++  add_custom_command(OUTPUT test_sample
++    COMMAND ${NVCC} ${flags} -O3 -Xcompiler=-fopenmp -L${bin}/../lib ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sample.cu
++      sample.o $<TARGET_FILE:glimmer_host> -lgomp -o test_sample
++    DEPENDS tests/test_sample.cu runner/request.hpp glimmer/draft/sample.hpp sample.o glimmer_host)
++  add_custom_target(sample_gpu_test ALL DEPENDS test_sample)
++  add_dependencies(sample_gpu_test block_de)
+   add_custom_command(OUTPUT glimmer_runner
+     COMMAND ${NVCC} ${flags} ${gguf_flags} -O3 -Xcompiler=-fopenmp -L${bin}/../lib ${CMAKE_CURRENT_SOURCE_DIR}/runner/glimmer_runner.cu
+       linear.o ${c_objects} ${inference_objects} $<TARGET_FILE:glimmer_weights> $<TARGET_FILE:glimmer_host> -lgomp -lcrypto ${lt_link} -o glimmer_runner
+     DEPENDS glimmer_host runner/control.hpp runner/request.hpp runner/glimmer_runner.cu runner/prefill_bench.cuh glimmer/weights/gguf_tile.hpp ${pp_headers} glimmer/kernels/linear.cuh glimmer/weights/weights.hpp
+       ${de_headers} glimmer/target/target_engine.hpp linear.o ${c_objects} ${inference_objects} glimmer_weights)
+   add_custom_target(runner ALL DEPENDS glimmer_runner tp_probe)
+-  add_dependencies(runner block_b block_c block_de)
++  add_dependencies(runner block_b block_c block_de sample_gpu_test)
+ endif()
+diff --git a/glimmer/draft/sample.cu b/glimmer/draft/sample.cu
+new file mode 100644
+index 0000000..912894d
+--- /dev/null
++++ b/glimmer/draft/sample.cu
+@@ -0,0 +1,221 @@
++#include "sample.hpp"
++#include <cuda_runtime.h>
++#include <cmath>
++
++// GPU sampler. Semantics identical to Options::sample (runner/request.cpp) for 1<=top_k<=256:
++//   top_k (ties: lower id wins) -> min_p cutoff relative to the peak -> top_p on the descending order
++//   (keep up to the first entry whose cumulative weight reaches total*top_p) -> one draw.
++// Selection is exact. Pass 1: one block per (row, vocabulary slice) loads the slice into shared memory as
++// order-preserving uint32 keys, finds the K-th key by four 8-bit histogram passes, keeps the K best of the
++// slice. Pass 2: one block per row merges the 16*K survivors the same way, sorts the final <=256 entries
++// by rank and draws with double arithmetic in the host sampler's order of operations.
++namespace glimmer::sample {
++namespace {
++constexpr int threads=512;
++struct Cand {uint32_t key;int id;};
++static_assert(sizeof(Cand)==8);
++
++// Larger float, larger key. -0 equals +0 (the host compares floats). NaN sorts last.
++__device__ inline uint32_t to_key(float v){
++    if(v!=v)return 0;
++    if(v==0.f)v=0.f;
++    uint32_t u=__float_as_uint(v);
++    return (u&0x80000000u)?~u:(u|0x80000000u);
++}
++__device__ inline float from_key(uint32_t k){
++    return __uint_as_float((k&0x80000000u)?(k&0x7fffffffu):~k);
++}
++struct Pick {uint32_t key;int need,eq;};
++// The k-th largest value (1-based) among the active elements. Elements above it number k-need, those equal
++// to it eq (need of them are required). Every thread of the block must call this with the same arguments.
++template<class Val,class Act> __device__ Pick radix_select(int n,int k,Val val,Act act,
++        uint32_t* hist,uint32_t* wsum,int* sel){
++    const int tid=threadIdx.x,lane=tid&31,warp=tid>>5;
++    uint32_t prefix=0,mask=0;
++    int remaining=k,eq=0;
++    for(int shift=24;shift>=0;shift-=8){
++        for(int i=tid;i<256;i+=blockDim.x)hist[i]=0;
++        __syncthreads();
++        for(int base=0;base<n;base+=blockDim.x){
++            int i=base+tid;
++            uint32_t v=0;
++            bool ok=false;
++            if(i<n&&act(i)){v=val(i);ok=(v&mask)==prefix;}
++            unsigned live=__ballot_sync(~0u,ok);
++            if(ok){
++                uint32_t bin=(v>>shift)&255u;
++                unsigned peers=__match_any_sync(live,bin);
++                if(lane==__ffs(peers)-1)atomicAdd(&hist[bin],__popc(peers));
++            }
++        }
++        __syncthreads();
++        // Inclusive scan from the top bin down over 256 threads.
++        uint32_t h=tid<256?hist[255-tid]:0u,x=h;
++        for(int d=1;d<32;d<<=1){
++            uint32_t y=__shfl_up_sync(~0u,x,d);
++            if(lane>=d)x+=y;
++        }
++        if(lane==31)wsum[warp]=x;
++        __syncthreads();
++        uint32_t add=0;
++        for(int w=0;w<warp;w++)add+=wsum[w];
++        uint32_t incl=x+add;
++        if(h&&incl>=uint32_t(remaining)&&incl-h<uint32_t(remaining)){
++            sel[0]=255-tid;sel[1]=remaining-int(incl-h);sel[2]=int(h);
++        }
++        __syncthreads();
++        prefix|=uint32_t(sel[0])<<shift;
++        mask|=255u<<shift;
++        remaining=sel[1];
++        eq=sel[2];
++        __syncthreads();
++    }
++    return {prefix,remaining,eq};
++}
++__device__ inline int clamp_k(const Params* p,int vocab){
++    return max(1,min(min(p->top_k,max_top_k),vocab));
++}
++
++__global__ void __launch_bounds__(threads) chunk_top(const float* logits,int vocab,const Params* params,
++                                                      Cand* cand,int* counts){
++    extern __shared__ uint32_t keys[];
++    __shared__ uint32_t hist[256],wsum[16];
++    __shared__ int sel[3],kept;
++    const int tid=threadIdx.x,row=blockIdx.y,c=blockIdx.x;
++    const int per=(vocab+chunks-1)/chunks,begin=min(vocab,c*per),n=min(vocab,begin+per)-begin;
++    const int K=clamp_k(params,vocab);
++    const float* src=logits+size_t(row)*vocab+begin;
++    for(int i=tid;i<n;i+=blockDim.x)keys[i]=to_key(src[i]);
++    if(!tid)kept=0;
++    __syncthreads();
++    Cand* out=cand+size_t(row*chunks+c)*max_top_k;
++    if(n<=K){
++        for(int i=tid;i<n;i+=blockDim.x)out[i]={keys[i],begin+i};
++        if(!tid)counts[row*chunks+c]=n;
++        return;
++    }
++    Pick p=radix_select(n,K,[&](int i){return keys[i];},[&](int){return true;},hist,wsum,sel);
++    const bool tie=p.eq>p.need;
++    uint32_t id_limit=0;
++    if(tie){
++        // Among the elements equal to the K-th key keep the lowest ids.
++        Pick q=radix_select(n,p.need,[&](int i){return 0xFFFFFFFFu-uint32_t(begin+i);},
++                            [&](int i){return keys[i]==p.key;},hist,wsum,sel);
++        id_limit=q.key;
++    }
++    for(int i=tid;i<n;i+=blockDim.x){
++        uint32_t k=keys[i];
++        bool keep=k>p.key||(k==p.key&&(!tie||0xFFFFFFFFu-uint32_t(begin+i)>=id_limit));
++        if(keep)out[atomicAdd(&kept,1)]={k,begin+i};
++    }
++    __syncthreads();
++    if(!tid)counts[row*chunks+c]=kept;
++}
++
++__global__ void __launch_bounds__(threads) merge_draw(const Cand* cand,const int* counts,int vocab,
++        const Params* params,const int* base,int offset,int* target){
++    __shared__ uint32_t keys[chunks*max_top_k],hist[256],wsum[16],skey[max_top_k],rkey[max_top_k];
++    __shared__ int ids[chunks*max_top_k],sid[max_top_k],rid[max_top_k],sel[3],off[chunks+1],nsel;
++    __shared__ double weight[max_top_k];
++    const int tid=threadIdx.x,row=blockIdx.x;
++    const int K=clamp_k(params,vocab);
++    if(!tid){
++        int s=0;
++        for(int c=0;c<chunks;c++){off[c]=s;s+=counts[row*chunks+c];}
++        off[chunks]=s;
++        nsel=0;
++    }
++    __syncthreads();
++    const int n=off[chunks];
++    for(int idx=tid;idx<chunks*max_top_k;idx+=blockDim.x){
++        int c=idx/max_top_k,j=idx%max_top_k;
++        if(j<counts[row*chunks+c]){
++            Cand e=cand[size_t(row*chunks+c)*max_top_k+j];
++            keys[off[c]+j]=e.key;ids[off[c]+j]=e.id;
++        }
++    }
++    __syncthreads();
++    Pick p=radix_select(n,K,[&](int i){return keys[i];},[&](int){return true;},hist,wsum,sel);
++    const bool tie=p.eq>p.need;
++    uint32_t id_limit=0;
++    if(tie){
++        Pick q=radix_select(n,p.need,[&](int i){return 0xFFFFFFFFu-uint32_t(ids[i]);},
++                            [&](int i){return keys[i]==p.key;},hist,wsum,sel);
++        id_limit=q.key;
++    }
++    for(int i=tid;i<n;i+=blockDim.x){
++        uint32_t k=keys[i];
++        bool keep=k>p.key||(k==p.key&&(!tie||0xFFFFFFFFu-uint32_t(ids[i])>=id_limit));
++        if(keep){int s=atomicAdd(&nsel,1);skey[s]=k;sid[s]=ids[i];}
++    }
++    __syncthreads();
++    // Descending by key, ascending by id: an exact total order, so the rank is the position.
++    if(tid<K){
++        uint32_t k=skey[tid];
++        int id=sid[tid],rank=0;
++        for(int j=0;j<K;j++){
++            uint32_t o=skey[j];
++            rank+=o>k||(o==k&&sid[j]<id);
++        }
++        rkey[rank]=k;rid[rank]=id;
++    }
++    __syncthreads();
++    const double temperature=params->temperature;
++    const double peak=double(from_key(rkey[0]));
++    bool ok=false;
++    if(tid<K){
++        ok=true;
++        if(params->min_p>0)ok=!(double(from_key(rkey[tid]))<peak+temperature*log(params->min_p));
++    }
++    const int m=__syncthreads_count(ok);
++    if(tid<m)weight[tid]=exp((double(from_key(rkey[tid]))-peak)/temperature);
++    __syncthreads();
++    if(!tid){
++        if(!(temperature>0)||m<1){target[row]=rid[0];return;}
++        double total=0;
++        for(int i=0;i<m;i++){total+=weight[i];weight[i]=total;}
++        const double limit=total*params->top_p;
++        int end=0;
++        while(end<m-1&&weight[end]<limit)end++;
++        const double u=uniform(params->seed,int64_t(*base)+offset+row);
++        const double draw=u*weight[end];
++        int pick=end;
++        for(int j=0;j<end;j++)if(weight[j]>draw){pick=j;break;}
++        target[row]=rid[pick];
++    }
++}
++int per_chunk(int vocab){return (vocab+chunks-1)/chunks;}
++size_t cand_bytes(){return size_t(max_rows)*chunks*max_top_k*sizeof(Cand);}
++}
++
++size_t scratch_bytes(){return cand_bytes()+size_t(max_rows)*chunks*sizeof(int);}
++
++cudaError_t prepare(int vocab){
++    if(vocab<1)return cudaErrorInvalidValue;
++    static int device_bytes[64]={};
++    int device=0;
++    auto rc=cudaGetDevice(&device);
++    if(rc)return rc;
++    int bytes=per_chunk(vocab)*4;
++    if(device>=0&&device<64&&device_bytes[device]>=bytes)return cudaSuccess;
++    rc=cudaFuncSetAttribute(chunk_top,cudaFuncAttributeMaxDynamicSharedMemorySize,bytes);
++    if(rc)return rc;
++    if(device>=0&&device<64)device_bytes[device]=bytes;
++    return cudaSuccess;
++}
++
++cudaError_t draw(const float* logits,int rows,int vocab,const Params* params,const int* position_base,
++                 int position_offset,void* scratch,int* target,cudaStream_t stream){
++    if(!logits||!params||!position_base||!scratch||!target||rows<1||rows>max_rows||vocab<1||
++       (reinterpret_cast<uintptr_t>(scratch)&15))return cudaErrorInvalidValue;
++    auto rc=prepare(vocab);
++    if(rc)return rc;
++    auto cand=static_cast<Cand*>(scratch);
++    auto counts=reinterpret_cast<int*>(static_cast<char*>(scratch)+cand_bytes());
++    chunk_top<<<dim3(chunks,rows),threads,per_chunk(vocab)*4,stream>>>(logits,vocab,params,cand,counts);
++    rc=cudaGetLastError();
++    if(rc)return rc;
++    merge_draw<<<rows,threads,0,stream>>>(cand,counts,vocab,params,position_base,position_offset,target);
++    return cudaGetLastError();
++}
++}
+diff --git a/glimmer/draft/sample.hpp b/glimmer/draft/sample.hpp
+new file mode 100644
+index 0000000..7fe61ba
+--- /dev/null
++++ b/glimmer/draft/sample.hpp
+@@ -0,0 +1,59 @@
++#pragma once
++// Lossless sampling for the speculative round.
++//
++// The verify pass produces logits for 16 rows. Instead of the argmax of each row, the target of row i
++// is a token SAMPLED from that row's filtered distribution (temperature, top-k, min-p, top-p, exactly
++// as Options::sample in runner/request.cpp does on the host). draft::accept then keeps the drafted
++// tokens that equal the samples, so the emitted stream is distributed like serial sampling.
++//
++// Randomness is counter based: ONE uniform per absolute sequence position, uniform(seed, position).
++// The drafter is deterministic given the prefix, so reusing the uniform of a position that was sampled
++// (and discarded) in an earlier round is unbiased, and the speculative output equals the serial output
++// for the same seed whenever the logits agree.
++#include <cstdint>
++#ifdef __CUDACC__
++#include <cuda_runtime.h>
++#define GLIMMER_HD __host__ __device__
++#else
++#define GLIMMER_HD
++#endif
++
++namespace glimmer::sample {
++constexpr int max_top_k=256;  // supported 1..max_top_k
++constexpr int max_rows=16;
++constexpr int chunks=16;      // vocabulary slices per row in the first pass
++
++GLIMMER_HD inline uint64_t splitmix(uint64_t z){
++    z+=0x9E3779B97F4A7C15ull;
++    z=(z^(z>>30))*0xBF58476D1CE4E5B9ull;
++    z=(z^(z>>27))*0x94D049BB133111EBull;
++    return z^(z>>31);
++}
++// Uniform in [0,1) for the token at an absolute sequence position (prompt length + output index).
++GLIMMER_HD inline double uniform(uint64_t seed,int64_t position){
++    uint64_t z=splitmix(seed);
++    z=splitmix(z^(uint64_t(position)*0xD1B54A32D192ED03ull));
++    return double(z>>11)*(1.0/9007199254740992.0);
++}
++
++// Lives in device memory so that a captured graph can be reused for every request.
++struct Params {
++    double temperature,top_p,min_p;
++    int top_k,reserved;
++    uint64_t seed;
++};
++static_assert(sizeof(Params)==40);
++
++#ifdef __CUDACC__
++// Device bytes of scratch needed by draw(), 16-byte aligned.
++size_t scratch_bytes();
++// One-time per vocabulary size, outside graph capture (draw() needs it too; it raises the dynamic shared memory limit).
++cudaError_t prepare(int vocab);
++// logits [rows,vocab] FP32, already rounded and soft-capped. Row r draws with the uniform of position
++// *position_base+position_offset+r. Writes target[r]. Everything runs on the stream, no host reads,
++// all parameters come from device memory, so it can be captured in a CUDA graph.
++// Supported: params->temperature>0, 1<=params->top_k<=max_top_k, 1<=rows<=max_rows.
++cudaError_t draw(const float* logits,int rows,int vocab,const Params* params,const int* position_base,
++                int position_offset,void* scratch,int* target,cudaStream_t stream);
++#endif
++}
+diff --git a/glimmer_serve.py b/glimmer_serve.py
+index 6942784..eb7cf9f 100644
+--- a/glimmer_serve.py
++++ b/glimmer_serve.py
+@@ -142,6 +142,11 @@ class Runner:
+         if "seed" in params and (type(params["seed"]) is not int or
+                                  not -(2**63) <= params["seed"] < 2**64):
+             fail("seed must be a 64-bit integer")
++        # Debug/A-B switch: false forces serial decoding for a sampled request (default: speculative).
++        if request.get("sample_spec") is not None:
++            if type(request["sample_spec"]) is not bool:
++                fail("sample_spec must be boolean")
++            params["sample_spec"] = request["sample_spec"]
+         feedback = bool(policy.stops)
+         params.update(ids=ids, max_tokens=limit, stream=stream or feedback,
+                       feedback=feedback, reuse=request.get("prefix_cache", True))
+diff --git a/runner/README.md b/runner/README.md
+index aef6819..6446fc5 100644
+--- a/runner/README.md
++++ b/runner/README.md
+@@ -134,10 +134,21 @@ match used. `setup_s` includes restoration, `pp_s` includes new snapshots.
+ The following JSON fields are optional.
+ 
+ - `temperature` defaults to 0 (greedy DFlash-2). Positive values through
+-  2 switch to serial target decoding. The host samples from the complete
+-  soft-capped vocabulary across ranks. Filters are `top_k` (0 to vocabulary
+-  size), `min_p` (0 to 1), `top_p` (greater than 0 through 1), in that order.
+-  `seed` sets a per-request integer RNG seed.
++  2 sample. Filters are `top_k` (0 to vocabulary size), `min_p` (0 to 1),
++  `top_p` (greater than 0 through 1), in that order. `seed` is a 64-bit
++  integer. Every output token draws one uniform from a counter-based
++  generator keyed by (seed, absolute sequence position), so a request with a
++  seed is reproducible and serial and speculative decoding agree. Without a
++  seed a random one is drawn.
++  With one GPU, a drafter and `1 <= top_k <= 256` the speculative graph stays
++  on: the verify head also writes the 16 rows of soft-capped logits and
++  `glimmer/draft/sample.cu` replaces the per-row argmax by a sample from the
++  filtered distribution (lossless: the drafter is deterministic given the
++  prefix, `accept` keeps drafted tokens equal to the samples). Everything else
++  (`top_k` 0 or above 256, several GPUs, `--no-draft`, `GLIMMER_SAMPLE_SPEC=0`
++  or `"sample_spec":false`) decodes serially and samples on the host as before,
++  from the complete soft-capped vocabulary across ranks. The final record's
++  `mode` is `graph` or `serial` and `sampler` is `gpu`, `host` or `argmax`.
+ - `stream:true` sends a `{"delta":[...]}` line after the first token and
+   each decode round, followed by the normal final record with all IDs.
+   With `feedback:true` the runner waits for a line containing `next` or
+diff --git a/runner/glimmer_runner.cu b/runner/glimmer_runner.cu
+index c864a1d..566eef8 100644
+--- a/runner/glimmer_runner.cu
++++ b/runner/glimmer_runner.cu
+@@ -1,6 +1,7 @@
+ #include "glimmer/kernels/attn_int8.cuh"
+ #include "glimmer/target/target_engine.hpp"
+ #include "glimmer/draft/proposal.hpp"
++#include "glimmer/draft/sample.hpp"
+ #include "glimmer/tp/norm_exchange.hpp"
+ #include "glimmer/tp/tp.hpp"
+ #include "glimmer/kernels/linear.cuh"
+@@ -324,6 +325,12 @@ struct Rank: t::Linear {
+     d::RoundOutput *out=nullptr,*host=nullptr;
+     B *concat;
+     float *sum,*tmp,*logits;
++    // Speculative sampling (single GPU): the verify head also writes all 16 rows of logits, and
++    // sample::draw replaces the argmax in buf->target. Parameters live in device memory so that the
++    // captured decode graph does not depend on the request.
++    sample::Params *sample_params=nullptr;
++    void *sample_scratch=nullptr;
++    bool sample_spec=false,sample_head=false;
+     d::Candidate *hits;
+     int *prompt,*halves;
+     size_t size;
+@@ -459,6 +466,11 @@ struct Rank: t::Linear {
+         const int sums=tiles&&n==1?1:batch*H;
+         sum=mem.alloc<float>(sums);tmp=mem.alloc<float>(sums);
+         logits=mem.alloc<float>(16*V/n);hits=mem.alloc<d::Candidate>(16);
++        if(n==1){
++            sample_params=mem.alloc<sample::Params>(1);
++            sample_scratch=mem.alloc<char>(sample::scratch_bytes());
++            CU(sample::prepare(V));
++        }
+         prompt=mem.alloc<int>(capacity);halves=mem.alloc<int>(batch*4);
+         buf=mem.alloc<d::Scratch>(1);state=mem.alloc<d::State>(1);
+         cache=dr.matrices().empty()?nullptr:mem.alloc<d::Cache>(5);out=mem.alloc<d::RoundOutput>(1);
+@@ -620,7 +632,7 @@ struct Rank: t::Linear {
+             }
+             mark("head");j.w[0]=head;j.base_id=id*head.l.n;
+             if(m>=3){
+-                if(teacher||save||(collect_logits&&head_rows))j.out=logits;
++                if(teacher||save||(collect_logits&&head_rows)||sample_head)j.out=logits;
+                 j.head=l::Head::greedy;j.top=reinterpret_cast<l::Hit*>(hits);
+                 run(j,st);
+             }else{
+@@ -812,7 +824,15 @@ struct Rank: t::Linear {
+                 lookup<<<16,512,0,stream>>>(embedding,prompt,w.res,w.state);
+                 skip_head=true;engine->shadow(16,stream);skip_head=false;
+                 teacher_ids<<<1,16,0,stream>>>(state,prompt,buf->target);
+-            }else CU(verify(this,state,buf->ids,buf->target,w.taps,stream));
++            }else{
++                sample_head=sample_spec;
++                CU(verify(this,state,buf->ids,buf->target,w.taps,stream));
++                sample_head=false;
++                // Row i predicts the token at absolute position state->pos+1+i. Overwrites the argmax
++                // that the head wrote to buf->target.
++                if(sample_spec)
++                    CU(sample::draw(logits,16,V,sample_params,&state->pos,1,sample_scratch,buf->target,stream));
++            }
+             d::commit(state,buf->ids,buf->target,out,stream);
+             CU(publish(this,state,stream));
+         }
+@@ -971,6 +991,10 @@ struct Session {
+         bool resident=options!=nullptr;
+         const bool drafts=ranks[0]->cache!=nullptr;
+         bool sampling=resident&&options->temperature>0;
++        // Speculative rounds with GPU sampling (lossless, see glimmer/draft/sample.hpp) or, failing that,
++        // serial rounds with host sampling. main() chooses the mode.
++        const bool spec_sample=sampling&&test.mode!="serial"&&drafts&&mesh.nr==1&&options->gpu_samplable();
++        require(!sampling||test.mode=="serial"||spec_sample,"unsupported sampling request for speculative decoding");
+         const char* audit=resident?getenv("GLIMMER_STDIO_LOGITS"):nullptr;
+         int cached=0;
+         if(resident&&options->reuse){
+@@ -1014,6 +1038,11 @@ struct Session {
+         double origin=now();
+         each([&](Rank& r){
+             r.collect_logits=sampling||audit;
++            r.sample_spec=spec_sample;
++            if(spec_sample){
++                sample::Params params{options->temperature,options->top_p,options->min_p,options->top_k,0,options->seed};
++                CU(cudaMemcpy(r.sample_params,&params,sizeof(params),cudaMemcpyHostToDevice));
++            }
+             r.reset(input,test.tokens,test.precision,test.wire,cached);
+             r.image_mem.reset();
+             r.image=nullptr;
+@@ -1147,7 +1176,8 @@ struct Session {
+             f.close();require(f.good(),"prefill output");
+         }
+         vector<float> scores;
+-        auto select=[&](int row,int greedy_id){
++        // position: absolute sequence position of the token, the key of its uniform.
++        auto select=[&](int row,int greedy_id,int64_t position){
+             if(!sampling&&!(audit&&scores.empty()))return greedy_id;
+             scores.resize(V);
+             each([&](Rank& r){
+@@ -1161,7 +1191,7 @@ struct Session {
+                 require(f.good(),"logit output");
+             }
+             if(!sampling)return greedy_id;
+-            int selected=options->sample(scores);
++            int selected=options->sample(scores,options->uniform(position));
+             each([&](Rank& r){
+                 CU(cudaMemcpyAsync(&r.state->anchor,&selected,sizeof(int),cudaMemcpyHostToDevice,r.stream));
+                 r.sync();
+@@ -1177,7 +1207,7 @@ struct Session {
+             string reply;
+             return std::getline(std::cin,reply)&&reply=="next";
+         };
+-        first=select(std::min(16,last)-1,first);
++        first=select(std::min(16,last)-1,first,p);
+         vector<int> ids{first};int rounds=0;
+         bool proceed=emit(&first,1);
+         while(proceed&&int(ids.size())<test.tokens&&ids.back()!=200001&&ids.back()!=200008){
+@@ -1210,10 +1240,10 @@ struct Session {
+                 require(a.count>0&&a.count<=16&&a.count==b.count&&a.pos==b.pos&&
+                        std::equal(a.emitted_ids,a.emitted_ids+a.count,b.emitted_ids),"TP result mismatch");
+             }
+-            if(sampling)a.emitted_ids[0]=select(0,a.emitted_ids[0]);
++            if(sampling&&!spec_sample)a.emitted_ids[0]=select(0,a.emitted_ids[0],p+int(ids.size()));
+             ids.insert(ids.end(),a.emitted_ids,a.emitted_ids+a.count);
+             proceed=emit(a.emitted_ids,a.count);
+-            ++rounds;if(!sampling&&a.stop_flag)break;
++            ++rounds;if((!sampling||spec_sample)&&a.stop_flag)break;
+         }
+         double end=now();
+         each([&](Rank& r){r.validate(p+ids.size()-1);});mesh.verify();
+@@ -1225,7 +1255,7 @@ struct Session {
+             return;
+         }
+         double sec=end-started;
+-        cout<<"{\"tp\":\""<<test.topology<<"\",\"mode\":\""<<test.mode<<"\",\"precision\":\""<<test.precision
++        cout<<"{\"tp\":\""<<test.topology<<"\",\"mode\":\""<<test.mode<<"\",\"sampler\":\""<<(spec_sample?"gpu":sampling?"host":"argmax")<<"\",\"precision\":\""<<test.precision
+             <<"\",\"wire\":\""<<test.wire<<"\",\"prompt\":\""<<std::filesystem::path(test.path).filename().string()
+             <<"\",\"n\":"<<p<<",\"cached_tokens\":"<<cached<<",\"draft_tp\":"<<ranks[0]->dp<<",\"prefill\":"<<batch<<",\"pp_s\":"<<(started-begin)<<",\"setup_s\":"<<(begin-origin)<<",\"wall_s\":"<<(end-origin)<<",\"seconds\":"<<sec
+             <<",\"tok_s\":"<<(sec>0?(ids.size()-1)/sec:0)<<",\"rounds\":"<<rounds<<",\"tau\":"<<double(ids.size()-1)/std::max(rounds,1)
+@@ -1381,7 +1411,11 @@ int main(int argc,char** argv){
+                     cout<<"{\"image_bytes\":"<<bytes<<"}"<<std::endl;
+                     if(!std::cin.read(reinterpret_cast<char*>(options.image.data()),bytes))break;
+                 }
+-                if(options.temperature>0||no_draft)request.mode="serial";
++                // Sampled requests keep the speculative graph when the GPU sampler supports them
++                // (one GPU, 1 <= top_k <= 256); GLIMMER_SAMPLE_SPEC=0 or "sample_spec":false forces serial.
++                bool spec_sample=!no_draft&&devices==1&&options.gpu_samplable()&&options.sample_spec&&
++                                 env("GLIMMER_SAMPLE_SPEC",1)!=0;
++                if(no_draft||(options.temperature>0&&!spec_sample))request.mode="serial";
+                 session.run(request,&options);
+             }
+             return 0;
+diff --git a/runner/request.cpp b/runner/request.cpp
+index 2c18c6f..391ba31 100644
+--- a/runner/request.cpp
++++ b/runner/request.cpp
+@@ -25,11 +25,16 @@ bool parse_request(const std::string& line,int capacity,int vocab,
+             else if(key=="top_p" && v.is_number() && v>0 && v<=1)o.top_p=v;
+             else if(key=="min_p" && v.is_number() && v>=0 && v<=1)o.min_p=v;
+             else if(key=="top_k" && v.is_number_unsigned() && v.get<uint64_t>()<=uint64_t(vocab))o.top_k=v;
+-            else if(key=="seed" && v.is_number_integer())o.rng.seed(v.get<uint64_t>());
++            else if(key=="sample_spec" && v.is_boolean())o.sample_spec=v;
++            else if(key=="seed" && v.is_number_integer()){o.seed=v.get<uint64_t>();o.has_seed=true;o.rng.seed(o.seed);}
+             else return false;
+         }
+         if(o.feedback && !o.stream)return false;
+-        if(o.temperature>0 && !j.contains("seed"))o.rng.seed(std::random_device{}());
++        if(o.temperature>0 && !o.has_seed){
++            std::random_device rd;
++            o.seed=(uint64_t(rd())<<32)|rd();
++            o.rng.seed(o.seed);
++        }
+     }
+     auto& input=j.at("ids");
+     auto& limit=j.at("max_tokens");
+@@ -53,7 +58,13 @@ bool parse_request(const std::string& line,int capacity,int vocab,
+ }
+ 
+ // Input scores have already been rounded and soft-capped by the target.
++// Must stay in step with sample::draw (glimmer/draft/sample.cu), which implements the same
++// steps on the GPU for 1 <= top_k <= 256. The order is deterministic there: top-k picks the
++// lowest ids among ties, and the cumulative weights always follow the descending order.
+ int Options::sample(const std::vector<float>& logits){
++    return sample(logits,std::uniform_real_distribution<double>(0,1)(rng));
++}
++int Options::sample(const std::vector<float>& logits,double u){
+     std::vector<int> ids(logits.size());
+     std::iota(ids.begin(),ids.end(),0);
+     auto better=[&](int a,int b){
+@@ -68,7 +79,9 @@ int Options::sample(const std::vector<float>& logits){
+         double cutoff=peak+temperature*std::log(min_p);
+         ids.erase(std::remove_if(ids.begin(),ids.end(),[&](int i){return logits[i]<cutoff;}),ids.end());
+     }
+-    if(top_p<1)std::sort(ids.begin(),ids.end(),better);
++    // Sorting only changes the order of the summation (not the distribution), but the GPU sampler
++    // always uses the descending order, so do the same whenever it could be used and it is cheap.
++    if(top_p<1 || ids.size()<=size_t(sample::max_top_k))std::sort(ids.begin(),ids.end(),better);
+     std::vector<double> cdf;
+     cdf.reserve(ids.size());
+     double total=0;
+@@ -77,7 +90,7 @@ int Options::sample(const std::vector<float>& logits){
+         cdf.push_back(total);
+     }
+     auto end=std::lower_bound(cdf.begin(),cdf.end(),total*top_p);
+-    double draw=std::uniform_real_distribution<double>(0,*end)(rng);
++    double draw=u*(*end);
+     return ids[std::upper_bound(cdf.begin(),end,draw)-cdf.begin()];
+ }
+ }
+diff --git a/runner/request.hpp b/runner/request.hpp
+index b46513e..d475379 100644
+--- a/runner/request.hpp
++++ b/runner/request.hpp
+@@ -3,14 +3,27 @@
+ #include <random>
+ #include <string>
+ #include <vector>
++#include "glimmer/draft/sample.hpp"
+ 
+ namespace glimmer {
+ struct Options {
+     bool stream=false, feedback=false, reuse=true;
++    // Per-request override of the speculative sampler (env GLIMMER_SAMPLE_SPEC is the process default).
++    bool sample_spec=true;
+     double temperature=0, top_p=1, min_p=0;
+     int top_k=0, image_rows=0;
+     std::vector<uint16_t> image;
+     std::mt19937_64 rng;
++    // Sampling is keyed by (seed, absolute sequence position): see glimmer/draft/sample.hpp.
++    // Without a request seed a random one is drawn when temperature > 0.
++    uint64_t seed=0;
++    bool has_seed=false;
++    // The speculative round samples on the GPU for 1 <= top_k <= 256 (see sample::draw).
++    bool gpu_samplable() const {return temperature>0 && top_k>=1 && top_k<=sample::max_top_k;}
++    double uniform(int64_t position) const {return sample::uniform(seed,position);}
++    // Draw with an explicit uniform in [0,1). Identical to sample::draw for the same logits.
++    int sample(const std::vector<float>& logits,double u);
++    // Draw from rng, kept for callers that do not care about reproducibility.
+     int sample(const std::vector<float>& logits);
+ };
+ bool parse_request(const std::string& line,int capacity,int vocab,
+diff --git a/tests/test_sample.cu b/tests/test_sample.cu
+new file mode 100644
+index 0000000..8504597
+--- /dev/null
++++ b/tests/test_sample.cu
+@@ -0,0 +1,265 @@
++// GPU sampler test (needs a CUDA device, runs in a few seconds).
++// Compares glimmer::sample::draw with an independent long-double host reference and with the production
++// host sampler Options::sample, using the same uniforms. Draws within 1e-6 of a cumulative boundary
++// (or of the top-p / min-p cut) are counted and printed; every other draw must match exactly.
++//   test_sample            full run
++//   test_sample --quick    fewer configurations
++#include "glimmer/draft/sample.hpp"
++#include "runner/request.hpp"
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <numeric>
++#include <random>
++#include <string>
++#include <vector>
++
++using namespace glimmer;
++#define CK(x) do{cudaError_t e_=(x);if(e_){fprintf(stderr,"CUDA error %s at %s:%d\n",cudaGetErrorString(e_),__FILE__,__LINE__);exit(2);}}while(0)
++
++namespace {
++struct Ref {int id; bool near;};
++constexpr double tol=1e-6;
++
++// Straight-line float64/long double transcription of the specification.
++Ref reference(const float* x,int V,const sample::Params& p,double u){
++    const int K=std::min(p.top_k,V);
++    std::vector<int> idx(V);
++    std::iota(idx.begin(),idx.end(),0);
++    auto better=[&](int a,int b){return x[a]==x[b]?a<b:x[a]>x[b];};
++    std::partial_sort(idx.begin(),idx.begin()+K,idx.end(),better);
++    idx.resize(K);
++    Ref r{0,false};
++    const double peak=x[idx[0]];
++    std::vector<int> keep;
++    double cutoff=-INFINITY;
++    if(p.min_p>0)cutoff=peak+p.temperature*std::log(p.min_p);
++    for(int i:idx){
++        if(p.min_p>0&&std::fabs(double(x[i])-cutoff)<tol)r.near=true;
++        if(!(x[i]<cutoff))keep.push_back(i);
++    }
++    std::vector<long double> cdf;
++    long double total=0;
++    for(int i:keep){
++        total+=expl((long double)((x[i]-peak)/p.temperature));
++        cdf.push_back(total);
++    }
++    const long double limit=total*p.top_p;
++    size_t end=0;
++    while(end+1<cdf.size()&&cdf[end]<limit)end++;
++    for(auto c:cdf)if(fabsl(c-limit)<tol*total)r.near=true;
++    const long double draw=u*cdf[end];
++    size_t pick=end;
++    for(size_t j=0;j<end;j++)if(cdf[j]>draw){pick=j;break;}
++    for(size_t j=0;j<=end;j++)if(fabsl(cdf[j]-draw)<tol*cdf[end])r.near=true;
++    r.id=keep[pick];
++    return r;
++}
++
++// Row kinds: 0 random, 1 peaked, 2 almost flat, 3 exact ties on a coarse grid, 4 all equal, 5 two-level ties
++void make_row(std::mt19937_64& g,int kind,int V,float* x){
++    std::normal_distribution<float> n(0.f,3.f);
++    std::uniform_real_distribution<float> u(0.f,1.f);
++    auto clip=[](float v){return std::max(-20.f,std::min(20.f,v));};
++    for(int i=0;i<V;i++){
++        switch(kind){
++        case 0: x[i]=clip(n(g));break;
++        case 1: x[i]=clip(n(g)/3.f);break;
++        case 2: x[i]=0.5f+1e-3f*u(g);break;
++        case 3: x[i]=std::floor(clip(n(g))*2.f)/2.f;break;
++        case 4: x[i]=1.25f;break;
++        default: x[i]=(g()%97==0)?2.f:-1.f;break;
++        }
++    }
++    if(kind==1)for(int j=0;j<3;j++)x[g()%V]=18.f-j;
++    if(kind==3)x[0]=-0.f;   // -0 must equal +0
++}
++
++struct Pool {
++    int V,count;
++    std::vector<float> data;
++    Pool(int V_,int count_,uint64_t seed):V(V_),count(count_),data(size_t(V_)*count_){
++        std::mt19937_64 g(seed);
++        for(int i=0;i<count;i++)make_row(g,i%6,V,&data[size_t(i)*V]);
++    }
++    const float* row(int i)const{return &data[size_t(i%count)*V];}
++};
++
++struct Totals {long draws=0,near=0,near_mismatch=0,bad=0,host_bad=0,calls=0;};
++
++struct Device {
++    int V;
++    float* logits;
++    sample::Params* params;
++    int* position;
++    void* scratch;
++    int* target;
++    Device(int V_):V(V_){
++        CK(cudaMalloc(&logits,size_t(16)*V*4));
++        CK(cudaMalloc(&params,sizeof(sample::Params)));
++        CK(cudaMalloc(&position,4));
++        CK(cudaMalloc(&scratch,sample::scratch_bytes()));
++        CK(cudaMalloc(&target,16*4));
++        CK(sample::prepare(V));
++    }
++    ~Device(){cudaFree(logits);cudaFree(params);cudaFree(position);cudaFree(scratch);cudaFree(target);}
++    void upload(const sample::Params& p,int base,const std::vector<const float*>& rows){
++        CK(cudaMemcpy(params,&p,sizeof(p),cudaMemcpyHostToDevice));
++        CK(cudaMemcpy(position,&base,4,cudaMemcpyHostToDevice));
++        for(size_t r=0;r<rows.size();r++)
++            CK(cudaMemcpy(logits+r*V,rows[r],size_t(V)*4,cudaMemcpyHostToDevice));
++    }
++    std::vector<int> fetch(int rows){
++        std::vector<int> out(rows);
++        CK(cudaMemcpy(out.data(),target,rows*4,cudaMemcpyDeviceToHost));
++        return out;
++    }
++};
++
++// offset is the position offset of row 0 relative to *position (as in the runner: 1).
++void compare(const std::vector<int>& got,const std::vector<const float*>& rows,int V,const sample::Params& p,
++             int base,int offset,Totals& t,const char* label){
++    int n=int(rows.size());
++    std::vector<Ref> ref(n);
++    std::vector<int> host(n);
++    #pragma omp parallel for schedule(dynamic,1)
++    for(int r=0;r<n;r++){
++        double u=sample::uniform(p.seed,int64_t(base)+offset+r);
++        ref[r]=reference(rows[r],V,p,u);
++        Options o;
++        o.temperature=p.temperature;o.top_p=p.top_p;o.min_p=p.min_p;o.top_k=p.top_k;
++        host[r]=o.sample(std::vector<float>(rows[r],rows[r]+V),u);
++    }
++    for(int r=0;r<n;r++){
++        t.draws++;
++        if(ref[r].near)t.near++;
++        if(got[r]!=ref[r].id){
++            if(ref[r].near)t.near_mismatch++;
++            else{
++                t.bad++;
++                fprintf(stderr,"MISMATCH %s V=%d row=%d got=%d ref=%d top_k=%d top_p=%g min_p=%g T=%g\n",
++                        label,V,r,got[r],ref[r].id,p.top_k,p.top_p,p.min_p,p.temperature);
++            }
++        }
++        if(host[r]!=ref[r].id&&!ref[r].near){
++            t.host_bad++;
++            fprintf(stderr,"HOST SAMPLER MISMATCH %s V=%d row=%d host=%d ref=%d\n",label,V,r,host[r],ref[r].id);
++        }
++    }
++}
++
++void sweep(int V,bool quick,Totals& t){
++    Pool pool(V,48,0x5eed+V);
++    Device d(V);
++    const int ks[]={1,2,64,256};
++    const double tps[]={0.05,0.95,1.0},mps[]={0,0.1};
++    int combo=0,launch=0;
++    for(int k:ks)for(double tp:tps)for(double mp:mps){
++        for(int rows=1;rows<=16;rows++){
++            if(quick&&rows!=1&&rows!=7&&rows!=16)continue;
++            if(V!=202048&&rows!=16&&rows!=5)continue;
++            sample::Params p{(combo&1)?0.7:1.0,tp,mp,k,0,0x1234567800000000ull+uint64_t(combo)*77+launch};
++            int base=100+launch*13;
++            std::vector<const float*> rs;
++            for(int r=0;r<rows;r++)rs.push_back(pool.row(launch*7+r*5+combo));
++            d.upload(p,base,rs);
++            CK(sample::draw(d.logits,rows,V,d.params,d.position,1,d.scratch,d.target,0));
++            CK(cudaDeviceSynchronize());
++            auto got=d.fetch(rows);
++            compare(got,rs,V,p,base,1,t,"stream");
++            t.calls++;launch++;
++        }
++        combo++;
++    }
++}
++
++// The runner captures the call once per request and replays it every round: parameters and the base
++// position must be read from device memory at replay time.
++void graph_replay(int V,Totals& t){
++    Pool pool(V,12,99);
++    Device d(V);
++    cudaStream_t s;CK(cudaStreamCreateWithFlags(&s,cudaStreamNonBlocking));
++    cudaGraph_t g;cudaGraphExec_t e;
++    CK(cudaStreamBeginCapture(s,cudaStreamCaptureModeThreadLocal));
++    CK(sample::draw(d.logits,16,V,d.params,d.position,1,d.scratch,d.target,s));
++    CK(cudaStreamEndCapture(s,&g));
++    CK(cudaGraphInstantiate(&e,g,0));
++    const int ks[]={64,1,256,2};
++    for(int i=0;i<4;i++){
++        sample::Params p{i&1?0.8:1.0,i==2?0.9:0.95,i==3?0.05:0.0,ks[i],0,uint64_t(1000+i)};
++        int base=50000+i*3;
++        std::vector<const float*> rs;
++        for(int r=0;r<16;r++)rs.push_back(pool.row(i*5+r));
++        d.upload(p,base,rs);
++        CK(cudaGraphLaunch(e,s));
++        CK(cudaStreamSynchronize(s));
++        compare(d.fetch(16),rs,V,p,base,1,t,"graph");
++        t.calls++;
++        // Same graph, same inputs: bit-identical output.
++        auto first=d.fetch(16);
++        CK(cudaGraphLaunch(e,s));CK(cudaStreamSynchronize(s));
++        if(first!=d.fetch(16)){t.bad++;fprintf(stderr,"graph replay not deterministic\n");}
++    }
++    cudaGraphExecDestroy(e);cudaGraphDestroy(g);cudaStreamDestroy(s);
++}
++
++void timing(int V){
++    Pool pool(V,16,7);
++    Device d(V);
++    std::vector<const float*> rs;
++    for(int r=0;r<16;r++)rs.push_back(pool.row(r));
++    cudaStream_t s;CK(cudaStreamCreateWithFlags(&s,cudaStreamNonBlocking));
++    cudaEvent_t a,b;CK(cudaEventCreate(&a));CK(cudaEventCreate(&b));
++    for(int k:{1,64,256}){
++        sample::Params p{1.0,0.95,0.0,k,0,42};
++        d.upload(p,1000,rs);
++        cudaGraph_t g;cudaGraphExec_t e;
++        CK(cudaStreamBeginCapture(s,cudaStreamCaptureModeThreadLocal));
++        CK(sample::draw(d.logits,16,V,d.params,d.position,1,d.scratch,d.target,s));
++        CK(cudaStreamEndCapture(s,&g));
++        CK(cudaGraphInstantiate(&e,g,0));
++        for(int i=0;i<20;i++)CK(cudaGraphLaunch(e,s));
++        CK(cudaStreamSynchronize(s));
++        const int iters=200;
++        CK(cudaEventRecord(a,s));
++        for(int i=0;i<iters;i++)CK(cudaGraphLaunch(e,s));
++        CK(cudaEventRecord(b,s));
++        CK(cudaEventSynchronize(b));
++        float ms;CK(cudaEventElapsedTime(&ms,a,b));
++        printf("time: 16 rows V=%d top_k=%-3d %.1f us per call (CUDA graph, back to back)\n",V,k,ms*1000/iters);
++        CK(cudaEventRecord(a,s));
++        for(int i=0;i<iters;i++)CK(sample::draw(d.logits,16,V,d.params,d.position,1,d.scratch,d.target,s));
++        CK(cudaEventRecord(b,s));
++        CK(cudaEventSynchronize(b));
++        CK(cudaEventElapsedTime(&ms,a,b));
++        printf("time: 16 rows V=%d top_k=%-3d %.1f us per call (plain launches)\n",V,k,ms*1000/iters);
++        cudaGraphExecDestroy(e);cudaGraphDestroy(g);
++    }
++    cudaEventDestroy(a);cudaEventDestroy(b);cudaStreamDestroy(s);
++}
++}
++
++int main(int argc,char** argv){
++    bool quick=argc>1&&!strcmp(argv[1],"--quick");
++    int devices=0;
++    if(cudaGetDeviceCount(&devices)||!devices){fprintf(stderr,"no CUDA device\n");return 2;}
++    cudaDeviceProp prop;CK(cudaGetDeviceProperties(&prop,0));
++    printf("device: %s (sm_%d%d)\n",prop.name,prop.major,prop.minor);
++    Totals t;
++    for(int V:{202048,1000,4099}){
++        Totals before=t;
++        sweep(V,quick,t);
++        printf("V=%-6d calls=%ld draws=%ld\n",V,t.calls-before.calls,t.draws-before.draws);
++    }
++    graph_replay(202048,t);
++    printf("draws=%ld  near-boundary draws (within %g of a cumulative boundary, top-p or min-p cut)=%ld  "
++           "of which GPU differs from the reference=%ld\n",t.draws,tol,t.near,t.near_mismatch);
++    printf("mismatches outside tolerance: GPU=%ld  host Options::sample=%ld\n",t.bad,t.host_bad);
++    timing(202048);
++    bool ok=t.bad==0&&t.host_bad==0;
++    printf("%s\n",ok?"sample tests passed":"sample tests FAILED");
++    return ok?0:1;
++}
+diff --git a/tests/test_sample_host.cpp b/tests/test_sample_host.cpp
+new file mode 100644
+index 0000000..b43c6ca
+--- /dev/null
++++ b/tests/test_sample_host.cpp
+@@ -0,0 +1,140 @@
++// CPU-only tests of the host side of speculative sampling: the counter-based uniform, request parsing of
++// seed / sample_spec, and Options::sample(logits,u) against a brute-force reference.
++#include "runner/request.hpp"
++#include "glimmer/draft/sample.hpp"
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <numeric>
++#include <random>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++using namespace glimmer;
++static void need(bool ok,const std::string& what){if(!ok)throw std::runtime_error(what);}
++
++// Brute force: sort everything, apply the filters as written in the specification, double sums
++// (the cut total*top_p is a rounding-sensitive boundary on flat rows, so the precision must match).
++static int reference(const std::vector<float>& x,int top_k,double min_p,double top_p,double T,double u){
++    std::vector<int> idx(x.size());
++    std::iota(idx.begin(),idx.end(),0);
++    std::sort(idx.begin(),idx.end(),[&](int a,int b){return x[a]==x[b]?a<b:x[a]>x[b];});
++    if(top_k&&size_t(top_k)<idx.size())idx.resize(top_k);
++    double peak=x[idx[0]];
++    std::vector<int> keep;
++    for(int i:idx)if(!(min_p>0&&x[i]<peak+T*std::log(min_p)))keep.push_back(i);
++    std::vector<double> cdf;
++    double total=0;
++    for(int i:keep){total+=std::exp((x[i]-peak)/T);cdf.push_back(total);}
++    double limit=total*top_p;
++    size_t end=0;
++    while(end+1<cdf.size()&&cdf[end]<limit)end++;
++    double draw=u*cdf[end];
++    for(size_t j=0;j<end;j++)if(cdf[j]>draw)return keep[j];
++    return keep[end];
++}
++
++int main() try {
++    // --- uniform(seed,position) ---
++    for(int64_t p:{0,1,2,1000,262143})
++        need(sample::uniform(7,p)==sample::uniform(7,p),"uniform is a function");
++    need(sample::uniform(7,5)!=sample::uniform(8,5)&&sample::uniform(7,5)!=sample::uniform(7,6),"seed and position matter");
++    {
++        const int n=1<<20;
++        double sum=0,sq=0,lag=0,prev=sample::uniform(0xABCDEFull,0);
++        long bins[16]={};
++        for(int i=0;i<n;i++){
++            double u=sample::uniform(0xABCDEFull,i);
++            need(u>=0&&u<1,"range");
++            sum+=u;sq+=u*u;lag+=(u-.5)*(prev-.5);prev=u;bins[int(u*16)]++;
++        }
++        double mean=sum/n,var=sq/n-mean*mean,corr=lag/n/(1.0/12);
++        std::printf("uniform: mean=%.5f var=%.5f lag1=%.5f\n",mean,var,corr);
++        need(std::fabs(mean-.5)<2e-3&&std::fabs(var-1./12)<1e-3&&std::fabs(corr)<3e-3,"uniform moments");
++        for(long b:bins)need(std::labs(b-n/16)<n/16*0.02,"uniform bins");
++        // Different seeds at the same position must not be correlated either.
++        double cross=0;
++        for(int i=0;i<n;i++)cross+=(sample::uniform(1,i)-.5)*(sample::uniform(2,i)-.5);
++        need(std::fabs(cross/n*12)<3e-3,"seed independence");
++    }
++
++    // --- Options::sample(logits,u) against the brute-force reference ---
++    {
++        std::mt19937_64 g(1);
++        std::normal_distribution<float> nd(0,3);
++        int checked=0;
++        for(int trial=0;trial<4000;trial++){
++            int V=1+g()%700;
++            std::vector<float> x(V);
++            int kind=trial%4;
++            for(auto& v:x)v=kind==0?nd(g):kind==1?std::floor(nd(g)):kind==2?1.f:nd(g)/4;
++            int ks[]={0,1,2,5,64,256,257,1000};
++            Options o;
++            o.top_k=ks[g()%8];
++            if(o.top_k>V)o.top_k=0;
++            o.temperature=trial%3?1.0:0.6;
++            o.top_p=trial%5==0?1.0:trial%5==1?0.05:0.9;
++            o.min_p=trial%7<3?0.0:0.1;
++            double u=std::uniform_real_distribution<double>(0,1)(g);
++            // A boundary within 1e-9 would make the comparison ambiguous; none is expected, ties are exact.
++            int got=o.sample(x,u),want=reference(x,o.top_k,o.min_p,o.top_p,o.temperature,u);
++            // top_k==0 and top_p==1 keeps the historic index order, the draw then differs between orders
++            // although the distribution does not; only compare the same-order cases.
++            bool same_order=o.top_p<1||(o.top_k>=1&&o.top_k<=256)||V<=256;
++            if(same_order){
++                need(got==want,"sample mismatch trial "+std::to_string(trial)+" got "+std::to_string(got)+
++                     " want "+std::to_string(want));
++                checked++;
++            }
++        }
++        std::printf("Options::sample: %d cases equal the reference\n",checked);
++    }
++
++    // --- empirical distribution of seeded draws ---
++    {
++        Options o;o.temperature=1;o.top_k=3;
++        std::vector<float> x{0.f,1.f,2.f,3.f};
++        double z=std::exp(3.)+std::exp(2.)+std::exp(1.);
++        double want[4]={0,std::exp(1.)/z,std::exp(2.)/z,std::exp(3.)/z};
++        long hits[4]={};
++        const int n=300000;
++        for(int i=0;i<n;i++)hits[o.sample(x,sample::uniform(99,i))]++;
++        for(int k=0;k<4;k++)need(std::fabs(double(hits[k])/n-want[k])<0.004,"empirical frequency of token "+std::to_string(k));
++        need(hits[0]==0,"top_k excludes token 0");
++        std::printf("empirical frequencies %.4f %.4f %.4f (want %.4f %.4f %.4f)\n",
++                    double(hits[1])/n,double(hits[2])/n,double(hits[3])/n,want[1],want[2],want[3]);
++    }
++
++    // --- request parsing ---
++    {
++        std::vector<int> ids;int tokens=0;
++        Options o;
++        auto parse=[&](const std::string& fields){
++            return parse_request(R"({"ids":[1],"max_tokens":1,)"+fields+"}",32,202048,ids,tokens,&o);
++        };
++        need(parse(R"("temperature":1,"seed":12345)")&&o.has_seed&&o.seed==12345,"explicit seed");
++        need(parse(R"("temperature":1,"seed":-1)")&&o.has_seed&&o.seed==~0ull,"negative seed wraps to 64 bits");
++        need(parse(R"("temperature":1,"seed":18446744073709551615)")&&o.seed==~0ull,"max seed");
++        need(parse(R"("temperature":1)")&&!o.has_seed,"no seed given");
++        uint64_t a=o.seed;
++        need(parse(R"("temperature":1)")&&o.seed!=a,"random seed differs per request");
++        need(parse(R"("temperature":0)")&&!o.has_seed&&o.seed==0,"greedy draws no seed");
++        need(o.sample_spec,"sample_spec defaults to on");
++        need(parse(R"("temperature":1,"sample_spec":false)")&&!o.sample_spec,"sample_spec false");
++        need(!parse(R"("sample_spec":1)")&&!parse(R"("sample_spec":"no")"),"sample_spec must be boolean");
++        need(parse(R"("temperature":1,"top_k":64)")&&o.gpu_samplable(),"top_k 64 samplable");
++        need(parse(R"("temperature":1,"top_k":256)")&&o.gpu_samplable(),"top_k 256 samplable");
++        need(parse(R"("temperature":1,"top_k":257)")&&!o.gpu_samplable(),"top_k 257 not samplable");
++        need(parse(R"("temperature":1,"top_k":0)")&&!o.gpu_samplable(),"top_k 0 not samplable");
++        need(parse(R"("temperature":1)")&&!o.gpu_samplable(),"default top_k not samplable");
++        need(parse(R"("temperature":0,"top_k":64)")&&!o.gpu_samplable(),"greedy not samplable");
++        need(parse(R"("temperature":1,"top_k":64,"seed":5)")&&o.uniform(10)==sample::uniform(5,10),"uniform keyed by seed");
++        std::printf("request parsing ok\n");
++    }
++    std::printf("sample host tests passed\n");
++    return 0;
++} catch(const std::exception& e) {
++    std::fprintf(stderr,"FAIL: %s\n",e.what());
++    return 1;
++}

@@ -2,11 +2,11 @@
 # Short engine comparison on one card (~8 min per config). Starts each config with docker compose (the
 # user's .env is not modified; ENGINE and the drafter file are passed per run), then in one bench container:
 #   t0 : temperature 0 (deterministic -> 1 run), code + prose, 1 and 3 streams, 512 tokens
-#        (+ vision/tools/json_schema checks only for strata)
+#        (+ vision/tools/streamed-tools/json_schema checks only for strata and tqllm)
 #   t1 : temperature 1.0, code only, 1 and 3 streams, 512 tokens
 #   echo-cliff probe (llama.cpp issue #35260) and, except for llama-unsloth, a 60K-token needle
 # Results: results/cmp-<config>-{t0,t1,echo,long}.json
-# Usage: bench/compare_engines.sh <config>...   configs: strata llama-meta llama-unsloth vllm
+# Usage: bench/compare_engines.sh <config>...   configs: strata tqllm llama-meta llama-unsloth vllm
 set -euo pipefail
 cd "$(dirname "$0")/.."
 set -a; [ -f .env ] && . ./.env; set +a
@@ -22,7 +22,7 @@ EOF
 dc() { docker compose -f compose.yaml -f "$OVR" "$@"; }
 up() {  # $1 = engine, $2 = drafter file (llama.cpp)
   ENGINE=$1 DRAFT_FILE=${2:-} dc up -d --no-deps --no-build server
-  until curl -fsS "localhost:$PORT/health" >/dev/null 2>&1; do
+  until curl -fsS -H "Authorization: Bearer $KEY" "localhost:$PORT/health" >/dev/null 2>&1; do  # tqLLM: key required
     docker ps --format '{{.Names}}' | grep -q '^muse-glimmer$' || { docker logs --tail 50 muse-glimmer; exit 1; }
     sleep 5
   done
@@ -44,6 +44,7 @@ mkdir -p results
 for c in "$@"; do
   case $c in
     strata)        up strata;                                              bench strata ""                1 ;;
+    tqllm)         up tqllm;                                               bench tqllm ""                 1 ;;
     llama-meta)    up llamacpp dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf; bench llama-meta --no-features 1 ;;
     llama-unsloth) up llamacpp dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf;    bench llama-unsloth --no-features 0 ;;
     vllm)          up vllm;                                                bench vllm --no-features 1 ;;

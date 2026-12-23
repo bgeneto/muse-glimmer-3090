@@ -1,0 +1,211 @@
+{
+  "name": "cmp-tqllm-t0",
+  "time": "2026-12-21 05:59:11",
+  "temperature": 0.0,
+  "vision": {
+    "pass": true,
+    "answer": "742; the square is red and the circle is blue.",
+    "seconds": 3.08
+  },
+  "tools": {
+    "pass": false,
+    "calls": [],
+    "parallel_calls": 0,
+    "round_trip": false,
+    "finish_reason": "stop"
+  },
+  "tools_stream": {
+    "pass": false,
+    "streams": 3,
+    "seconds": 3.72,
+    "runs": [
+      {
+        "pass": false,
+        "calls": {},
+        "finish_reason": "stop",
+        "tool_delta_chunks": 0,
+        "reasoning_chunks": 28,
+        "content": "<atem:function_calls>\n<atem:invoke name=\"get_weather\">\n<atem:parameter name=\"city\">Brasilia</atem:parameter>\n<atem:parameter name=\"unit\">c</atem:parameter>\n</atem:invoke>\n</atem:function_calls><atem:f"
+      },
+      {
+        "pass": false,
+        "calls": {},
+        "finish_reason": "stop",
+        "tool_delta_chunks": 0,
+        "reasoning_chunks": 27,
+        "content": "<atem:function_calls>\n<atem:invoke name=\"get_weather\">\n<atem:parameter name=\"city\">Lisbon</atem:parameter>\n<atem:parameter name=\"unit\">c</atem:parameter>\n</atem:invoke>\n</atem:function_calls><atem:fun"
+      },
+      {
+        "pass": false,
+        "calls": {},
+        "finish_reason": "stop",
+        "tool_delta_chunks": 0,
+        "reasoning_chunks": 27,
+        "content": "<atem:function_calls>\n<atem:invoke name=\"get_weather\">\n<atem:parameter name=\"city\">Nairobi</atem:parameter>\n<atem:parameter name=\"unit\">c</atem:parameter>\n</atem:invoke>\n</atem:function_calls><atem:fu"
+      }
+    ]
+  },
+  "json_schema": {
+    "pass": false,
+    "runs": [
+      false,
+      false,
+      false
+    ],
+    "last": "Cat name: Whiskers\nFirst five primes: 2, 3, 5, 7, 11\nok=true"
+  },
+  "speed": {
+    "code_x1": {
+      "streams": 1,
+      "per_stream_tps": [
+        54.4
+      ],
+      "aggregate_tps": 52.5,
+      "ttft_s": [
+        0.35
+      ],
+      "tokens": [
+        512
+      ],
+      "server_timings": [
+        {
+          "prompt_n": 184,
+          "prompt_ms": 655.994,
+          "prompt_per_second": 280.49,
+          "predicted_n": 512,
+          "predicted_ms": 9091.3,
+          "predicted_per_second": 56.208,
+          "draft_n": 2294,
+          "draft_n_accepted": 352
+        }
+      ]
+    },
+    "code_x3": {
+      "streams": 3,
+      "per_stream_tps": [
+        55.2,
+        55.0,
+        58.0
+      ],
+      "aggregate_tps": 53.9,
+      "ttft_s": [
+        9.55,
+        19.18,
+        0.36
+      ],
+      "tokens": [
+        512,
+        512,
+        512
+      ],
+      "server_timings": [
+        {
+          "prompt_n": 184,
+          "prompt_ms": 651.911,
+          "prompt_per_second": 282.247,
+          "predicted_n": 512,
+          "predicted_ms": 8972.054,
+          "predicted_per_second": 56.955,
+          "draft_n": 2260,
+          "draft_n_accepted": 357
+        },
+        {
+          "prompt_n": 184,
+          "prompt_ms": 653.488,
+          "prompt_per_second": 281.566,
+          "predicted_n": 512,
+          "predicted_ms": 9007.121,
+          "predicted_per_second": 56.733,
+          "draft_n": 2260,
+          "draft_n_accepted": 357
+        },
+        {
+          "prompt_n": 184,
+          "prompt_ms": 638.871,
+          "prompt_per_second": 288.008,
+          "predicted_n": 512,
+          "predicted_ms": 8539.526,
+          "predicted_per_second": 59.839,
+          "draft_n": 2149,
+          "draft_n_accepted": 363
+        }
+      ]
+    },
+    "prose_x1": {
+      "streams": 1,
+      "per_stream_tps": [
+        37.3
+      ],
+      "aggregate_tps": 36.4,
+      "ttft_s": [
+        0.36
+      ],
+      "tokens": [
+        512
+      ],
+      "server_timings": [
+        {
+          "prompt_n": 167,
+          "prompt_ms": 656.495,
+          "prompt_per_second": 254.381,
+          "predicted_n": 512,
+          "predicted_ms": 13401.913,
+          "predicted_per_second": 38.129,
+          "draft_n": 3300,
+          "draft_n_accepted": 284
+        }
+      ]
+    },
+    "prose_x3": {
+      "streams": 3,
+      "per_stream_tps": [
+        37.1,
+        37.0,
+        36.8
+      ],
+      "aggregate_tps": 36.1,
+      "ttft_s": [
+        0.35,
+        14.5,
+        28.68
+      ],
+      "tokens": [
+        512,
+        512,
+        512
+      ],
+      "server_timings": [
+        {
+          "prompt_n": 167,
+          "prompt_ms": 641.102,
+          "prompt_per_second": 260.489,
+          "predicted_n": 512,
+          "predicted_ms": 13493.81,
+          "predicted_per_second": 37.869,
+          "draft_n": 3300,
+          "draft_n_accepted": 284
+        },
+        {
+          "prompt_n": 167,
+          "prompt_ms": 642.893,
+          "prompt_per_second": 259.763,
+          "predicted_n": 512,
+          "predicted_ms": 13528.724,
+          "predicted_per_second": 37.771,
+          "draft_n": 3300,
+          "draft_n_accepted": 284
+        },
+        {
+          "prompt_n": 167,
+          "prompt_ms": 650.848,
+          "prompt_per_second": 256.588,
+          "predicted_n": 512,
+          "predicted_ms": 13613.652,
+          "predicted_per_second": 37.536,
+          "draft_n": 3300,
+          "draft_n_accepted": 284
+        }
+      ]
+    }
+  }
+}

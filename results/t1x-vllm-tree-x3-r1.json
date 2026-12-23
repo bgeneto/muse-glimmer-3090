@@ -1,0 +1,71 @@
+{
+  "name": "L4-1-x3",
+  "time": "2026-12-22 14:54:40",
+  "temperature": 1.0,
+  "speed": {
+    "code_x3": {
+      "streams": 3,
+      "per_stream_tps": [
+        59.4,
+        57.0,
+        54.2
+      ],
+      "aggregate_tps": 158.5,
+      "ttft_s": [
+        0.48,
+        0.48,
+        0.48
+      ],
+      "tokens": [
+        1024,
+        1024,
+        1024
+      ],
+      "server_timings": [
+        null,
+        null,
+        null
+      ],
+      "spec": {
+        "drafts": 864,
+        "accepted": 2210,
+        "drafted": 12960,
+        "acceptance": 0.1705,
+        "tokens_per_step": 3.556,
+        "ms_per_step": null
+      }
+    },
+    "prose_x3": {
+      "streams": 3,
+      "per_stream_tps": [
+        72.7,
+        67.2,
+        71.9
+      ],
+      "aggregate_tps": 196.0,
+      "ttft_s": [
+        0.38,
+        0.45,
+        0.45
+      ],
+      "tokens": [
+        1024,
+        1024,
+        1024
+      ],
+      "server_timings": [
+        null,
+        null,
+        null
+      ],
+      "spec": {
+        "drafts": 688,
+        "accepted": 2399,
+        "drafted": 10320,
+        "acceptance": 0.2325,
+        "tokens_per_step": 4.465,
+        "ms_per_step": null
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "long_context": {
+    "prompt_tokens": 59374,
+    "ttft_s": 36.3,
+    "prefill_tps": 1635.0,
+    "decode_tps_at_depth": 128.3,
+    "needle_found": true,
+    "answer": "PELICAN-4471",
+    "server_timings": {}
+  }
+}

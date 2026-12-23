@@ -1,0 +1,61 @@
+{
+  "name": "cmp-tqllm-echo",
+  "time": "2026-12-21 06:02:24",
+  "temperature": null,
+  "echo_probe": [
+    {
+      "extra_chars": 0,
+      "prompt_tokens": 1681,
+      "decode_tps": 36.5,
+      "completion_tokens": 256,
+      "draft_n": 1548,
+      "draft_n_accepted": 149,
+      "server_timings": {
+        "prompt_n": 1681,
+        "prompt_ms": 1147.443,
+        "prompt_per_second": 1464.997,
+        "predicted_n": 256,
+        "predicted_ms": 7072.983,
+        "predicted_per_second": 36.053,
+        "draft_n": 1548,
+        "draft_n_accepted": 149
+      }
+    },
+    {
+      "extra_chars": 8000,
+      "prompt_tokens": 3659,
+      "decode_tps": 34.3,
+      "completion_tokens": 256,
+      "draft_n": 1556,
+      "draft_n_accepted": 147,
+      "server_timings": {
+        "prompt_n": 3659,
+        "prompt_ms": 2172.471,
+        "prompt_per_second": 1684.257,
+        "predicted_n": 256,
+        "predicted_ms": 7522.217,
+        "predicted_per_second": 33.9,
+        "draft_n": 1556,
+        "draft_n_accepted": 147
+      }
+    },
+    {
+      "extra_chars": 24000,
+      "prompt_tokens": 7598,
+      "decode_tps": 26.9,
+      "completion_tokens": 256,
+      "draft_n": 1862,
+      "draft_n_accepted": 126,
+      "server_timings": {
+        "prompt_n": 7598,
+        "prompt_ms": 4490.662,
+        "prompt_per_second": 1691.955,
+        "predicted_n": 256,
+        "predicted_ms": 9586.411,
+        "predicted_per_second": 26.6,
+        "draft_n": 1862,
+        "draft_n_accepted": 126
+      }
+    }
+  ]
+}

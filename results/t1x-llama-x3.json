@@ -1,0 +1,143 @@
+{
+  "name": "R-repo-llama-x3",
+  "time": "2026-12-22 14:05:59",
+  "temperature": 1.0,
+  "speed": {
+    "code_x3": {
+      "streams": 3,
+      "per_stream_tps": [
+        49.3,
+        48.7,
+        48.2
+      ],
+      "aggregate_tps": 140.7,
+      "ttft_s": [
+        0.45,
+        0.59,
+        0.59
+      ],
+      "tokens": [
+        1024,
+        1024,
+        1024
+      ],
+      "server_timings": [
+        {
+          "cache_n": 148,
+          "prompt_n": 36,
+          "prompt_ms": 323.139,
+          "prompt_per_token_ms": 8.976083333333333,
+          "prompt_per_second": 111.4071653375173,
+          "predicted_n": 1024,
+          "predicted_ms": 20911.784,
+          "predicted_per_token_ms": 20.441626588465297,
+          "predicted_per_second": 48.91978608807359,
+          "draft_n": 1591,
+          "draft_n_accepted": 624
+        },
+        {
+          "cache_n": 0,
+          "prompt_n": 184,
+          "prompt_ms": 467.308,
+          "prompt_per_token_ms": 2.5397173913043476,
+          "prompt_per_second": 393.74459671137663,
+          "predicted_n": 1024,
+          "predicted_ms": 21097.598,
+          "predicted_per_token_ms": 20.623262952101662,
+          "predicted_per_second": 48.488932247168606,
+          "draft_n": 1609,
+          "draft_n_accepted": 619
+        },
+        {
+          "cache_n": 0,
+          "prompt_n": 184,
+          "prompt_ms": 466.193,
+          "prompt_per_token_ms": 2.533657608695652,
+          "prompt_per_second": 394.68632090142927,
+          "predicted_n": 1024,
+          "predicted_ms": 21301.122,
+          "predicted_per_token_ms": 20.822211143695014,
+          "predicted_per_second": 48.02563921280766,
+          "draft_n": 1637,
+          "draft_n_accepted": 613
+        }
+      ],
+      "spec": {
+        "drafts": null,
+        "accepted": 1856,
+        "drafted": 4837,
+        "acceptance": 0.3837,
+        "tokens_per_step": null,
+        "ms_per_step": null
+      }
+    },
+    "prose_x3": {
+      "streams": 3,
+      "per_stream_tps": [
+        51.1,
+        50.9,
+        54.9
+      ],
+      "aggregate_tps": 149.6,
+      "ttft_s": [
+        0.34,
+        0.4,
+        0.4
+      ],
+      "tokens": [
+        1024,
+        1024,
+        1024
+      ],
+      "server_timings": [
+        {
+          "cache_n": 147,
+          "prompt_n": 20,
+          "prompt_ms": 179.497,
+          "prompt_per_token_ms": 8.97485,
+          "prompt_per_second": 111.42247502743778,
+          "predicted_n": 1024,
+          "predicted_ms": 20122.795,
+          "predicted_per_token_ms": 19.67037634408602,
+          "predicted_per_second": 50.83786819872687,
+          "draft_n": 1556,
+          "draft_n_accepted": 634
+        },
+        {
+          "cache_n": 145,
+          "prompt_n": 22,
+          "prompt_ms": 252.357,
+          "prompt_per_token_ms": 11.470772727272728,
+          "prompt_per_second": 87.17808501448346,
+          "predicted_n": 1024,
+          "predicted_ms": 20194.577,
+          "predicted_per_token_ms": 19.740544477028347,
+          "predicted_per_second": 50.65716404953666,
+          "draft_n": 1558,
+          "draft_n_accepted": 631
+        },
+        {
+          "cache_n": 145,
+          "prompt_n": 22,
+          "prompt_ms": 248.646,
+          "prompt_per_token_ms": 11.302090909090909,
+          "prompt_per_second": 88.47920336542715,
+          "predicted_n": 1024,
+          "predicted_ms": 18714.38,
+          "predicted_per_token_ms": 18.293626588465298,
+          "predicted_per_second": 54.66384673176456,
+          "draft_n": 1432,
+          "draft_n_accepted": 664
+        }
+      ],
+      "spec": {
+        "drafts": null,
+        "accepted": 1929,
+        "drafted": 4546,
+        "acceptance": 0.4243,
+        "tokens_per_step": null,
+        "ms_per_step": null
+      }
+    }
+  }
+}

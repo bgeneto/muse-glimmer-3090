@@ -1,0 +1,20 @@
+{
+  "long_context": {
+    "prompt_tokens": 59374,
+    "ttft_s": 45.0,
+    "prefill_tps": 1321.0,
+    "decode_tps_at_depth": 20.6,
+    "needle_found": true,
+    "answer": "PELICAN-4471",
+    "server_timings": {
+      "prompt_n": 59374,
+      "prompt_ms": 44639.766,
+      "prompt_per_second": 1330.07,
+      "predicted_n": 114,
+      "predicted_ms": 5824.964,
+      "predicted_per_second": 19.399,
+      "draft_n": 585,
+      "draft_n_accepted": 79
+    }
+  }
+}

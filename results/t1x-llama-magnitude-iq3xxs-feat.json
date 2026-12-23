@@ -1,0 +1,164 @@
+{
+  "name": "iq3-feat",
+  "time": "2026-12-23 13:50:11",
+  "temperature": null,
+  "vision": {
+    "pass": true,
+    "answer": "742; the square is red and the circle is blue.",
+    "seconds": 7.18
+  },
+  "tools": {
+    "pass": true,
+    "calls": [
+      {
+        "name": "get_weather",
+        "arguments": "{\"city\":\"Brasilia\",\"unit\":\"c\"}"
+      },
+      {
+        "name": "get_time",
+        "arguments": "{\"city\":\"Tokyo\"}"
+      }
+    ],
+    "parallel_calls": 2,
+    "round_trip": true,
+    "finish_reason": "tool_calls"
+  },
+  "tools_stream": {
+    "pass": true,
+    "streams": 3,
+    "seconds": 3.75,
+    "runs": [
+      {
+        "pass": true,
+        "calls": {
+          "get_weather": {
+            "city": "Brasilia",
+            "unit": "c"
+          },
+          "get_time": {
+            "city": "Tokyo"
+          }
+        },
+        "finish_reason": "tool_calls",
+        "tool_delta_chunks": 15,
+        "reasoning_chunks": 12,
+        "content": "I'll check the weather in Brasilia and the time in Tokyo in parallel."
+      },
+      {
+        "pass": true,
+        "calls": {
+          "get_weather": {
+            "city": "Lisbon",
+            "unit": "c"
+          },
+          "get_time": {
+            "city": "Sydney"
+          }
+        },
+        "finish_reason": "tool_calls",
+        "tool_delta_chunks": 15,
+        "reasoning_chunks": 11,
+        "content": "I'll check the weather in Lisbon and the time in Sydney in parallel."
+      },
+      {
+        "pass": true,
+        "calls": {
+          "get_weather": {
+            "city": "Nairobi",
+            "unit": "c"
+          },
+          "get_time": {
+            "city": "Toronto"
+          }
+        },
+        "finish_reason": "tool_calls",
+        "tool_delta_chunks": 15,
+        "reasoning_chunks": 11,
+        "content": "I'll check the weather in Nairobi and the time in Toronto in parallel."
+      }
+    ]
+  },
+  "json_schema": {
+    "pass": true,
+    "runs": [
+      true,
+      true,
+      true
+    ],
+    "last": "{\"name\": \"Whiskers\", \"primes\": [2, 3, 5, 7, 11], \"ok\": true}"
+  },
+  "speed": {
+    "code_x1": {
+      "streams": 1,
+      "per_stream_tps": [
+        68.0
+      ],
+      "aggregate_tps": 58.3,
+      "ttft_s": [
+        0.16
+      ],
+      "tokens": [
+        64
+      ],
+      "server_timings": [
+        {
+          "cache_n": 148,
+          "prompt_n": 36,
+          "prompt_ms": 105.122,
+          "prompt_per_token_ms": 2.9200555555555554,
+          "prompt_per_second": 342.45923783794063,
+          "predicted_n": 64,
+          "predicted_ms": 989.375,
+          "predicted_per_token_ms": 15.704365079365079,
+          "predicted_per_second": 63.6765634870499,
+          "draft_n": 84,
+          "draft_n_accepted": 41
+        }
+      ],
+      "spec": {
+        "drafts": null,
+        "accepted": 41,
+        "drafted": 84,
+        "acceptance": 0.4881,
+        "tokens_per_step": null,
+        "ms_per_step": null
+      }
+    },
+    "prose_x1": {
+      "streams": 1,
+      "per_stream_tps": [
+        65.1
+      ],
+      "aggregate_tps": 56.8,
+      "ttft_s": [
+        0.14
+      ],
+      "tokens": [
+        64
+      ],
+      "server_timings": [
+        {
+          "cache_n": 147,
+          "prompt_n": 20,
+          "prompt_ms": 92.109,
+          "prompt_per_token_ms": 4.605449999999999,
+          "prompt_per_second": 217.1340477043503,
+          "predicted_n": 64,
+          "predicted_ms": 1031.081,
+          "predicted_per_token_ms": 16.366365079365078,
+          "predicted_per_second": 61.100922235983404,
+          "draft_n": 87,
+          "draft_n_accepted": 40
+        }
+      ],
+      "spec": {
+        "drafts": null,
+        "accepted": 40,
+        "drafted": 87,
+        "acceptance": 0.4598,
+        "tokens_per_step": null,
+        "ms_per_step": null
+      }
+    }
+  }
+}

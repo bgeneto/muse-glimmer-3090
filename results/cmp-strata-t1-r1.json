@@ -1,0 +1,198 @@
+{
+  "name": "cmp-strata-t1-r1",
+  "time": "2026-12-21 03:30:48",
+  "temperature": null,
+  "vision": {
+    "pass": false,
+    "error": "HTTPStatusError(\"Server error '503 Service Unavailable' for url 'http://localhost:8080/v1/chat/completions'\\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/503\")"
+  },
+  "tools": {
+    "pass": true,
+    "calls": [
+      {
+        "name": "get_weather",
+        "arguments": "{\"city\": \"Brasilia\", \"unit\": \"c\"}"
+      },
+      {
+        "name": "get_time",
+        "arguments": "{\"city\": \"Tokyo\"}"
+      }
+    ],
+    "parallel_calls": 2,
+    "round_trip": true,
+    "finish_reason": "tool_calls"
+  },
+  "json_schema": {
+    "pass": false,
+    "error": "HTTPStatusError(\"Client error '400 Bad Request' for url 'http://localhost:8080/v1/chat/completions'\\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/400\")"
+  },
+  "speed": {
+    "code_x1": {
+      "streams": 1,
+      "per_stream_tps": [
+        40.0
+      ],
+      "aggregate_tps": 39.7,
+      "ttft_s": [
+        0.16
+      ],
+      "tokens": [
+        1024
+      ],
+      "server_timings": [
+        {
+          "tp": "1",
+          "mode": "serial",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 184,
+          "cached_tokens": 149,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.0698014,
+          "setup_s": 0.00727739,
+          "wall_s": 25.7815,
+          "seconds": 25.7044,
+          "tok_s": 39.7987,
+          "rounds": 1023,
+          "tau": 1,
+          "ms": 25.1265,
+          "prefill_ms": 69.8014
+        }
+      ]
+    },
+    "code_x2": {
+      "streams": 2,
+      "per_stream_tps": [
+        39.7,
+        39.8
+      ],
+      "aggregate_tps": 39.6,
+      "ttft_s": [
+        25.93,
+        0.11
+      ],
+      "tokens": [
+        1024,
+        1024
+      ],
+      "server_timings": [
+        {
+          "tp": "1",
+          "mode": "serial",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 184,
+          "cached_tokens": 183,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.027078,
+          "setup_s": 0.00486467,
+          "wall_s": 25.9177,
+          "seconds": 25.8858,
+          "tok_s": 39.5197,
+          "rounds": 1023,
+          "tau": 1,
+          "ms": 25.3038,
+          "prefill_ms": 27.078000000000003
+        },
+        {
+          "tp": "1",
+          "mode": "serial",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 184,
+          "cached_tokens": 183,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.0258262,
+          "setup_s": 0.00468834,
+          "wall_s": 25.8196,
+          "seconds": 25.7891,
+          "tok_s": 39.6679,
+          "rounds": 1023,
+          "tau": 1,
+          "ms": 25.2093,
+          "prefill_ms": 25.8262
+        }
+      ]
+    },
+    "code_x3": {
+      "streams": 3,
+      "per_stream_tps": [
+        39.6,
+        36.5,
+        39.6
+      ],
+      "aggregate_tps": 38.4,
+      "ttft_s": [
+        0.11,
+        52.07,
+        26.08
+      ],
+      "tokens": [
+        1024,
+        947,
+        1024
+      ],
+      "server_timings": [
+        {
+          "tp": "1",
+          "mode": "serial",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 184,
+          "cached_tokens": 183,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.0256735,
+          "setup_s": 0.00406236,
+          "wall_s": 25.9639,
+          "seconds": 25.9341,
+          "tok_s": 39.4461,
+          "rounds": 1023,
+          "tau": 1,
+          "ms": 25.3511,
+          "prefill_ms": 25.673499999999997
+        },
+        null,
+        {
+          "tp": "1",
+          "mode": "serial",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 184,
+          "cached_tokens": 183,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.026997,
+          "setup_s": 0.00510295,
+          "wall_s": 25.9908,
+          "seconds": 25.9587,
+          "tok_s": 39.4087,
+          "rounds": 1023,
+          "tau": 1,
+          "ms": 25.3751,
+          "prefill_ms": 26.997
+        }
+      ]
+    },
+    "prose_x1": {
+      "pass": false,
+      "error": "ReadError('')"
+    },
+    "prose_x2": {
+      "pass": false,
+      "error": "ReadError('')"
+    },
+    "prose_x3": {
+      "pass": false,
+      "error": "ReadError('')"
+    }
+  }
+}

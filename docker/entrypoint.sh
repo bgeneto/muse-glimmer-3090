@@ -4,7 +4,7 @@
 # (Strata's glimmer_serve.py behind strata_proxy.py, which adds API key, sampling defaults and the model alias).
 set -euo pipefail
 M=/models
-ENGINE=${ENGINE:-vllm}
+ENGINE=${ENGINE:-llamacpp}
 
 PARALLEL=${PARALLEL:-3}
 # empty or "auto" = let the engine use the largest context that fits in VRAM

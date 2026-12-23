@@ -3,14 +3,14 @@
 A self-contained Docker setup that serves Meta's **Muse Glimmer 1.5 30B** on one 24 GB RTX 3090 with:
 
 - **3 concurrent streams**, context sized automatically to the free VRAM by default
-- **Vision** (image input) with `ENGINE=llamacpp`; the encoder stays off the GPU, so it costs no VRAM. **Blocked with vLLM**, where it hung the GPU at startup ([Troubleshooting](#troubleshooting))
+- **Vision** (image input); the encoder runs on the CPU, so it costs no VRAM. **Blocked with `ENGINE=vllm`**, where it hung the GPU at startup ([Troubleshooting](#troubleshooting))
 - **Tool calling** (parallel calls + tool-result round trip)
 - **Structured output** (strict `json_schema`, grammar-enforced)
-- **DFlash-2 speculative decoding** with Meta's drafter; the default engine verifies a 16-node tree of drafted tokens per step, and the output distribution stays the target model's at any temperature
-- **~100 tok/s single stream and ~150-190 tok/s aggregate with 3 streams** in everyday use (temperature 1, `reasoning_effort: xhigh`, answers of up to 2048 tokens), on a power-limited 262.5 W card; see [Measurements](#measurements-with-everyday-settings-2026-12-22)
+- **DFlash-2 speculative decoding** with Meta's drafter, also at temperature > 0
+- **~77-80 tok/s single stream and ~140-150 tok/s aggregate with 3 streams** in everyday use (temperature 1, `reasoning_effort: xhigh`, answers of up to 2048 tokens), on a power-limited 262.5 W card; see [Measurements](#measurements-with-everyday-settings-2026-12-22)
 - OpenAI-compatible API with an API key
 
-**The default is `ENGINE=vllm`**: vLLM with Cesar7220's `glimmer_q4` overlay (INT4 weights, INT8 activations, sm_86 kernels) and our tree verification of the draft, on Meta's official INT4 weights. In the measurements below it decodes faster than the other engines, with one stream and with three. Three more engines are available through the same `.env`: `ENGINE=llamacpp` (llama.cpp, Meta's Q4_K GGUF; the choice for several very long contexts at once), `ENGINE=strata` (a hand-written sm_86 CUDA engine, patched to keep speculation on at temperature > 0; one request at a time, up to 64K context, no JSON schema) and `ENGINE=tqllm` (a C++/CUDA server with its maintainer's TurboQuant GGUFs; one request at a time, no working tool calls or JSON schema in 3.5.0). The rest of `.env` stays the same and is translated for each engine; see [Choosing the engine](#choosing-the-engine-vllm-llamacpp-strata-or-tqllm).
+**The default is `ENGINE=llamacpp`**: llama.cpp with Meta's official INT4 (QAT) Q4_K GGUF. It is not the fastest engine here, but it is the one that passed every feature check (vision, tool calls, JSON schema) and never hung the GPU. Three more engines are available through the same `.env`: `ENGINE=vllm` (vLLM with Cesar7220's `glimmer_q4` overlay and our tree verification of the draft; about 20-40% faster with one stream, but without vision, and the test machine's GPU was reset or hung six times with it, see [Troubleshooting](#troubleshooting)), `ENGINE=strata` (a hand-written sm_86 CUDA engine, patched to keep speculation on at temperature > 0; one request at a time, up to 64K context, no JSON schema) and `ENGINE=tqllm` (a C++/CUDA server with its maintainer's TurboQuant GGUFs; one request at a time, no working tool calls or JSON schema in 3.5.0). The rest of `.env` stays the same (except `VISION=off` for vLLM) and is translated for each engine; see [Choosing the engine](#choosing-the-engine-vllm-llamacpp-strata-or-tqllm).
 
 ## Quick start
 
@@ -19,10 +19,10 @@ git clone https://github.com/bgeneto/muse-glimmer-3090.git
 cd muse-glimmer-3090
 cp .env.example .env        # set API_KEY, and anything else you want to change
 docker compose up -d        # downloads the models and the engine image on first run
-docker compose logs -f server  # vLLM: "Application startup complete"; llama.cpp: "server is listening"
+docker compose logs -f server  # llama.cpp: "server is listening"; vLLM: "Application startup complete"
 ```
 
-The first start with vLLM downloads Meta's INT4 weights and converts them locally (hard links plus a ~4 GB bf16 vision shard; a few minutes), then builds the image. To switch engines, change `ENGINE` in `.env` and run `docker compose up -d` again. Each engine gets its own image tag (`muse-glimmer:vllm`, `muse-glimmer:llamacpp`, `muse-glimmer:strata`, `muse-glimmer:tqllm`) and its own model files, so switching back and forth downloads and builds nothing new after the first time. The image "build" only adds files to a prebuilt engine image (for vLLM: the `glimmer_q4` overlay and our tree-verification files), so it takes seconds; Strata is the exception and is compiled from source. tqLLM compiles nothing either: its image is the maintainer's prebuilt `ytan2000/tqllm:3.5.0`, used as is.
+The first start downloads ~19 GB. To switch engines, change `ENGINE` in `.env` (for vLLM also set `VISION=off`) and run `docker compose up -d` again. The first start with vLLM downloads Meta's INT4 weights and converts them locally (hard links plus a ~4 GB bf16 vision shard; a few minutes), then builds the image. Each engine gets its own image tag (`muse-glimmer:vllm`, `muse-glimmer:llamacpp`, `muse-glimmer:strata`, `muse-glimmer:tqllm`) and its own model files, so switching back and forth downloads and builds nothing new after the first time. The image "build" only adds files to a prebuilt engine image (for vLLM: the `glimmer_q4` overlay and our tree-verification files), so it takes seconds; Strata is the exception and is compiled from source. tqLLM compiles nothing either: its image is the maintainer's prebuilt `ytan2000/tqllm:3.5.0`, used as is.
 
 If you already have a `muse-glimmer:vllm` image from an earlier version of this repo, run `docker compose up -d --build` once: the vLLM engine is a different build now.
 
@@ -46,7 +46,7 @@ All engines read the same variables. Where an engine has no equivalent, the vari
 
 | Variable | Default | What it does |
 |---|---|---|
-| `ENGINE` | `vllm` | Inference engine: `vllm`, `llamacpp`, `strata` or `tqllm`. The only setting needed to switch |
+| `ENGINE` | `llamacpp` | Inference engine: `llamacpp`, `vllm`, `strata` or `tqllm`. The only setting needed to switch, except that `vllm` also needs `VISION=off` |
 | `API_KEY` | `change-me` | Bearer key; empty disables auth |
 | `PORT` / `BIND_ADDR` | `8080` / `0.0.0.0` | Published port / interface (`127.0.0.1` = local only) |
 | `PARALLEL` | `3` | Concurrent streams (llama.cpp slots; vLLM `--max-num-seqs`; tqLLM 3.5.0 also serves Muse one request at a time). Strata and tqLLM ignore it: one request at a time, the others queue |
@@ -54,7 +54,7 @@ All engines read the same variables. Where an engine has no equivalent, the vari
 | `FIT_MARGIN_MIB` | `2048` | llama.cpp with `CTX_PER_SLOT=auto`: VRAM left free (`--fit-target`). With llama.cpp's 1 GB default the card ended up ~0.3 GB from full (the fit can't measure the drafter) and decoded 6–12% slower; 2 GB gave 3 × 279K tokens at full speed |
 | `KV_TYPE` | `q8_0` | KV cache type: `q8_0`, `f16`, `q4_0` (llama.cpp and tqLLM; tqLLM maps `f16` to bf16). vLLM ignores it: its KV cache is always BF16, which the tree-verification kernel needs. Strata ignores it too (own KV cache) |
 | `KV_UNIFIED` | `off` | llama.cpp: `on` = one shared KV pool and prompt sharing between slots (vLLM always works this way). Ignored by Strata and tqLLM |
-| `VISION` | `off` in `.env.example` (`on` if unset) | Load the vision encoder. vLLM refuses to start with `on` ([Troubleshooting](#troubleshooting)) |
+| `VISION` | `on` | Load the vision encoder. Set `off` for vLLM, which refuses to start with `on` ([Troubleshooting](#troubleshooting)) |
 | `VISION_ON_GPU` | `off` | llama.cpp: `on` = faster image encoding but ~1.7 GB VRAM; won't fit with 3 × 256K. vLLM: `off` keeps the vision tower's weights in host RAM and copies them to the GPU block by block for each image (~0 VRAM, about 0.25 s more per image); `on` keeps them in VRAM (~3.6 GB less for the KV cache). Strata: `on` puts the encoder on the GPU. Ignored by tqLLM (it places the encoder itself) |
 | `IMAGE_MAX_TOKENS` | `4096` | llama.cpp: max tokens per image (llama.cpp and tqLLM; ignored by vLLM and Strata) |
 | `VLLM_MAX_IMAGES` | `2` | vLLM: max images per request |
@@ -90,7 +90,7 @@ All engines read the same variables. Where an engine has no equivalent, the vari
 
 ## Choosing the engine: vLLM, llama.cpp, Strata or tqLLM
 
-| | `ENGINE=vllm` (default) | `ENGINE=llamacpp` | `ENGINE=strata` | `ENGINE=tqllm` |
+| | `ENGINE=vllm` | `ENGINE=llamacpp` (default) | `ENGINE=strata` | `ENGINE=tqllm` |
 |---|---|---|---|---|
 | Model files | Meta's INT4 safetensors `meta-models/Muse-Glimmer-1.5-30B-INT4` + `-INT4-assistant` (~17 GB), converted locally into `glimmer-q4` and `glimmer-q4-assistant` (hard links + a ~4 GB bf16 vision shard) | Meta's INT4 Q4_K GGUF + mmproj + Unsloth's DFlash-2 GGUF (~19 GB) | Meta's original packed INT4 safetensors, `meta-models/Muse-Glimmer-1.5-30B-INT4` + `-INT4-assistant` (~17 GB) | [YTan2000/Muse-Glimmer-1.5-30B-TQ](https://huggingface.co/YTan2000/Muse-Glimmer-1.5-30B-TQ): the maintainer's TurboQuant GGUF (TQ_L 15.1 GB) + DFlash2 drafter (Q8_0 2.9 GB) + vision projector (BF16 3.8 GB) (~22 GB) |
 | Context with `CTX_PER_SLOT=auto` (test card) | One shared KV pool (BF16), size logged at startup; one request can use all of it, 3 streams share it. 3 slots with a 60K prompt tested | 3 slots × 279K tokens (837K total, q8_0 KV) | 1 request at a time, up to 65,536 tokens | 1 request at a time (others queue), 65,536 tokens (tested) |
@@ -103,7 +103,7 @@ All engines read the same variables. Where an engine has no equivalent, the vari
 
 ¹ Temperature 1, `reasoning_effort: xhigh`, 6 answers of up to 2048 tokens per kind, one RTX 3090 at 262.5 W, 64K context; details, runs and the other engines in [Measurements](#measurements-with-everyday-settings-2026-12-22). ² Published by the tqLLM maintainer on a single RTX 3090, greedy (temperature 0), 1 stream, TQ_L + DFlash2 Q8_0, 32K BF16 KV, 19,865 MiB peak VRAM; with the vision projector loaded at 8K context code decode was 112-156 tok/s. Not our measurement. ³ The only tqLLM runs are the short tests of 2026-12-21: 28 tok/s at temperature 1.0 (no speculation), see [tqLLM 3.5.0](#tqllm-350-2026-12-21). ⁴ Measured 2026-12-21 with `reasoning_effort: low` and 512 output tokens (llama.cpp with Meta's drafter), see [Engine comparison](#engine-comparison-2026-12-21-llamacpp-vs-strata-and-meta-vs-unsloth-drafter) and the tqLLM section; Strata was built without vision for that run, so vision is untested, and its numbers there are upstream's (before the sampling patch).
 
-Pick **vLLM** (the default) for one user who wants tool calls and JSON schema without image input: it is the fastest here with one stream and also ahead with 3 streams. Pick **llama.cpp** for image input, or when requests need contexts beyond what the vLLM KV pool holds (up to 3 × 279K at once). **Strata** is an alternative for one user at a time with contexts up to 64K and no JSON schema; with the sampling patch it keeps its speed at temperature 1. Skip **tqLLM 3.5.0** for now: on this card it was about half as fast as llama.cpp, serves one request at a time and has no tool calls or JSON schema (see [tqLLM 3.5.0](#tqllm-350-2026-12-21)).
+Pick **llama.cpp** (the default) for a server that has to stay up: it has vision, tool calls and JSON schema, holds up to 3 × 279K tokens at once and never hung the GPU here. Pick **vLLM** only if decode speed matters more than stability and image input: it is the fastest here with one stream and also ahead with 3 streams, but read [Troubleshooting](#troubleshooting) first. **Strata** is an alternative for one user at a time with contexts up to 64K and no JSON schema; with the sampling patch it keeps its speed at temperature 1. Skip **tqLLM 3.5.0** for now: on this card it was about half as fast as llama.cpp, serves one request at a time and has no tool calls or JSON schema (see [tqLLM 3.5.0](#tqllm-350-2026-12-21)).
 
 Notes on the vLLM setup:
 
@@ -153,13 +153,13 @@ These runs come first because short code prompts at temperature 0 accept far mor
 
 | Engine | code, 1 stream | prose, 1 stream | code, 3 streams | prose, 3 streams |
 |---|---|---|---|---|
-| **vLLM + tree** (default; 3 runs, 5 runs at 3 streams) | 98.8-104.5 | 97.6-112.4 | 152-159 | 170-196 |
+| **vLLM + tree** (`ENGINE=vllm`; 3 runs, 5 runs at 3 streams) | 98.8-104.5 | 97.6-112.4 | 152-159 | 170-196 |
 | same build without tree (1 run) | 77.1 | 84.5 | - | - |
 | Strata + sampling patch (2 runs) | 79.6-82.5 | 85.1-88.5 | one request at a time | one request at a time |
 | Strata upstream (serial) | about 39.6 on short parity prompts | - | - | - |
 | ExLlamaV3 1.7 with a tree-16 patch, 4.0 bpw (1 run, not shipped) | 82.2 | 88.2 | - | - |
 | previous vLLM engine of this repo (2 runs; 1 run at 3 streams) | 78.7-81.5 | 77.0-85.4 | 143.6 | 160.7 |
-| llama.cpp of this repo, draft 4 (1 run) | 76.6 | 80.0 | 140.7 | 149.6 |
+| **llama.cpp of this repo, draft 4** (default; 1 run) | 76.6 | 80.0 | 140.7 | 149.6 |
 | llama.cpp b13604, K=15 full-block drafts (1 run, not shipped) | 70.5 | 79.2 | 99.5 | 135.2 |
 | cobra91/Strata-DualGPU 733839e, Q4_K GGUF: default / ze / ze+tree (1 run each, not shipped) | 54.4 / 54.3 / 54.1 | 59.4 / 62.8 / 59.9 | - | - |
 | llama.cpp with GSQ-RCO IQ3_XXS (1 run, not shipped) | 52.8 | 57.7 | 84.9 | 110.8 |
@@ -178,7 +178,7 @@ Not measured yet:
 
 ### Earlier rounds
 
-The sections below are older measurements, each with its date and settings. They were run when llama.cpp was the default engine; the vLLM engine of those days is the previous one (a community re-layout of Meta's INT4 weights), not the current build.
+The sections below are older measurements, each with its date and settings. The vLLM engine of those days is the previous one (a community re-layout of Meta's INT4 weights), not the current build.
 
 ### Setup (first round, 2026-12-19)
 

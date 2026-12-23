@@ -1,6 +1,6 @@
 name: muse-glimmer
 
-# ENGINE in .env is the only switch: vllm (default), llamacpp, strata or tqllm. `docker compose up -d` then
+# ENGINE in .env picks the engine: llamacpp (default), vllm (needs VISION=off), strata or tqllm. `docker compose up -d` then
 # downloads that engine's models, builds its image (tagged muse-glimmer:<engine>, so switching back and forth
 # needs no --build) and starts it. All engines read the same .env variables; docker/entrypoint.sh translates them.
 # Only after changing LLAMA_IMAGE, TQLLM_IMAGE or files under docker/: docker compose up -d --build
@@ -16,7 +16,7 @@ services:
     environment:
       HF_TOKEN: ${HF_TOKEN:-}
       # same as the server: an ENGINE given on the command line wins over .env
-      ENGINE: ${ENGINE:-vllm}
+      ENGINE: ${ENGINE:-llamacpp}
     command: ["sh", "/download.sh"]
 
   server:
@@ -24,13 +24,13 @@ services:
     # overlay and tree-verification files from docker/glimmer_tree). Nothing is compiled, so the build takes seconds.
     build:
       context: docker
-      dockerfile: Dockerfile.${ENGINE:-vllm}
+      dockerfile: Dockerfile.${ENGINE:-llamacpp}
       args:
         LLAMA_IMAGE: ${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda-b13499}
         TQLLM_IMAGE: ${TQLLM_IMAGE:-ytan2000/tqllm:3.5.0}
         # strata only: off = no torch/torchvision in the image (~5 GB smaller, no image input)
         STRATA_VISION: ${STRATA_VISION:-on}
-    image: muse-glimmer:${ENGINE:-vllm}
+    image: muse-glimmer:${ENGINE:-llamacpp}
     entrypoint: ["/bin/bash", "/entrypoint.sh"]
     container_name: muse-glimmer
     restart: unless-stopped
@@ -46,7 +46,7 @@ services:
       - ${CACHE_DIR:-./cache}:/root/.cache
     env_file: .env
     environment:
-      ENGINE: ${ENGINE:-vllm}
+      ENGINE: ${ENGINE:-llamacpp}
     ipc: host
     deploy:
       resources:

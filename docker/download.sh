@@ -1,7 +1,7 @@
 #!/bin/sh
 # Downloads the model files the selected ENGINE needs into /models (files already present are skipped).
 set -eu
-ENGINE=${ENGINE:-vllm}
+ENGINE=${ENGINE:-llamacpp}
 pip install -q --root-user-action=ignore "huggingface_hub[hf_xet]>=0.34"
 
 case "$ENGINE" in

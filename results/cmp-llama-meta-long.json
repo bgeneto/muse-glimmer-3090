@@ -1,0 +1,23 @@
+{
+  "long_context": {
+    "prompt_tokens": 59374,
+    "ttft_s": 55.6,
+    "prefill_tps": 1068.0,
+    "decode_tps_at_depth": 91.4,
+    "needle_found": true,
+    "answer": "PELICAN-4471",
+    "server_timings": {
+      "cache_n": 147,
+      "prompt_n": 59227,
+      "prompt_ms": 55427.453,
+      "prompt_per_token_ms": 0.9358477214783798,
+      "prompt_per_second": 1068.5499115393231,
+      "predicted_n": 68,
+      "predicted_ms": 785.333,
+      "predicted_per_token_ms": 11.721388059701493,
+      "predicted_per_second": 85.31412789224444,
+      "draft_n": 126,
+      "draft_n_accepted": 46
+    }
+  }
+}

@@ -1,0 +1,22 @@
+glimmer_q4 tree verification for vLLM (DFlash-2 speculative decoding)
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Original to this repository (Apache-2.0):
+  tree.py, tree_kernels.py, tree_attention.py
+  Probability-tree verification of the drafter's proposals (tree attention mask, tree walk,
+  KV compaction), applied to vLLM's v2 model runner when GLIMMER_Q4_TREE=1.
+  vision_offload.py
+  Keeps the vision tower's block weights in host RAM and copies them to the GPU one block at a time
+  while an image is encoded, when GLIMMER_Q4_VISION_OFFLOAD=1.
+
+Modified copy of upstream code (Apache-2.0):
+  __init__.py
+  Copy of glimmer_q4/__init__.py from github.com/Cesar7220/Muse-Glimmer-1.5-30B-RTX3090 at commit
+  011fabf867b1f5254286716e60ad3ad565d832e5, changed only to install the tree and vision-offload hooks from register().
+  That project is a single-GPU adaptation of github.com/tonyd2wild/Muse-Glimmer-1.5-30B-vLLM-2x-RTX3090
+  (also Apache-2.0); both are unaffiliated with this repository.
+
+The rest of glimmer_q4 (quant.py, kernels.py, ...) is not stored here: the Dockerfile downloads it from the
+upstream repository at the commit above, and its own LICENSE and NOTICE are installed next to this one in
+/usr/share/doc/glimmer_q4/.

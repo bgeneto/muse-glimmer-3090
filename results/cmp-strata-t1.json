@@ -1,0 +1,123 @@
+{
+  "name": "cmp-strata-t1",
+  "time": "2026-12-21 04:37:06",
+  "temperature": 1.0,
+  "speed": {
+    "code_x1": {
+      "streams": 1,
+      "per_stream_tps": [
+        39.8
+      ],
+      "aggregate_tps": 39.3,
+      "ttft_s": [
+        0.17
+      ],
+      "tokens": [
+        512
+      ],
+      "server_timings": [
+        {
+          "tp": "1",
+          "mode": "serial",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 184,
+          "cached_tokens": 149,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.0819952,
+          "setup_s": 0.00448471,
+          "wall_s": 13.0202,
+          "seconds": 12.9338,
+          "tok_s": 39.509,
+          "rounds": 511,
+          "tau": 1,
+          "ms": 25.3107,
+          "prefill_ms": 81.99520000000001
+        }
+      ]
+    },
+    "code_x3": {
+      "streams": 3,
+      "per_stream_tps": [
+        39.7,
+        39.8,
+        39.8
+      ],
+      "aggregate_tps": 39.4,
+      "ttft_s": [
+        26.06,
+        13.07,
+        0.11
+      ],
+      "tokens": [
+        512,
+        512,
+        512
+      ],
+      "server_timings": [
+        {
+          "tp": "1",
+          "mode": "serial",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 184,
+          "cached_tokens": 183,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.0259825,
+          "setup_s": 0.00407568,
+          "wall_s": 12.9913,
+          "seconds": 12.9613,
+          "tok_s": 39.4251,
+          "rounds": 511,
+          "tau": 1,
+          "ms": 25.3645,
+          "prefill_ms": 25.982499999999998
+        },
+        {
+          "tp": "1",
+          "mode": "serial",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 184,
+          "cached_tokens": 183,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.0258435,
+          "setup_s": 0.00403888,
+          "wall_s": 12.9836,
+          "seconds": 12.9537,
+          "tok_s": 39.4481,
+          "rounds": 511,
+          "tau": 1,
+          "ms": 25.3498,
+          "prefill_ms": 25.8435
+        },
+        {
+          "tp": "1",
+          "mode": "serial",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 184,
+          "cached_tokens": 183,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.025633,
+          "setup_s": 0.00457817,
+          "wall_s": 12.9628,
+          "seconds": 12.9326,
+          "tok_s": 39.5125,
+          "rounds": 511,
+          "tau": 1,
+          "ms": 25.3084,
+          "prefill_ms": 25.633
+        }
+      ]
+    }
+  }
+}

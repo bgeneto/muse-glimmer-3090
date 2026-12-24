@@ -1,0 +1,263 @@
+{
+  "name": "cmp-strata-t0",
+  "time": "2026-12-21 04:36:15",
+  "temperature": 0.0,
+  "vision": {
+    "pass": false,
+    "error": "HTTPStatusError(\"Server error '503 Service Unavailable' for url 'http://localhost:8080/v1/chat/completions'\\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/503\")"
+  },
+  "tools": {
+    "pass": true,
+    "calls": [
+      {
+        "name": "get_weather",
+        "arguments": "{\"city\": \"Brasilia\", \"unit\": \"c\"}"
+      },
+      {
+        "name": "get_time",
+        "arguments": "{\"city\": \"Tokyo\"}"
+      }
+    ],
+    "parallel_calls": 2,
+    "round_trip": true,
+    "finish_reason": "tool_calls"
+  },
+  "json_schema": {
+    "pass": false,
+    "error": "HTTPStatusError(\"Client error '400 Bad Request' for url 'http://localhost:8080/v1/chat/completions'\\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/400\")"
+  },
+  "speed": {
+    "code_x1": {
+      "streams": 1,
+      "per_stream_tps": [
+        101.3
+      ],
+      "aggregate_tps": 99.3,
+      "ttft_s": [
+        0.1
+      ],
+      "tokens": [
+        512
+      ],
+      "server_timings": [
+        {
+          "tp": "1",
+          "mode": "graph",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 184,
+          "cached_tokens": 149,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.0684487,
+          "setup_s": 0.00499993,
+          "wall_s": 5.15446,
+          "seconds": 5.08101,
+          "tok_s": 100.571,
+          "rounds": 171,
+          "tau": 2.9883,
+          "ms": 29.7135,
+          "prefill_ms": 68.4487
+        }
+      ]
+    },
+    "code_x3": {
+      "streams": 3,
+      "per_stream_tps": [
+        100.8,
+        101.3,
+        100.2
+      ],
+      "aggregate_tps": 99.6,
+      "ttft_s": [
+        5.18,
+        0.06,
+        10.31
+      ],
+      "tokens": [
+        512,
+        512,
+        512
+      ],
+      "server_timings": [
+        {
+          "tp": "1",
+          "mode": "graph",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 184,
+          "cached_tokens": 183,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.0282106,
+          "setup_s": 0.00411659,
+          "wall_s": 5.13729,
+          "seconds": 5.10496,
+          "tok_s": 100.099,
+          "rounds": 171,
+          "tau": 2.9883,
+          "ms": 29.8536,
+          "prefill_ms": 28.2106
+        },
+        {
+          "tp": "1",
+          "mode": "graph",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 184,
+          "cached_tokens": 183,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.0279437,
+          "setup_s": 0.00476808,
+          "wall_s": 5.1119,
+          "seconds": 5.07919,
+          "tok_s": 100.607,
+          "rounds": 171,
+          "tau": 2.9883,
+          "ms": 29.7029,
+          "prefill_ms": 27.9437
+        },
+        {
+          "tp": "1",
+          "mode": "graph",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 184,
+          "cached_tokens": 183,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.0283211,
+          "setup_s": 0.00442973,
+          "wall_s": 5.16925,
+          "seconds": 5.1365,
+          "tok_s": 99.4841,
+          "rounds": 171,
+          "tau": 2.9883,
+          "ms": 30.038,
+          "prefill_ms": 28.321099999999998
+        }
+      ]
+    },
+    "prose_x1": {
+      "streams": 1,
+      "per_stream_tps": [
+        74.2
+      ],
+      "aggregate_tps": 73.5,
+      "ttft_s": [
+        0.06
+      ],
+      "tokens": [
+        512
+      ],
+      "server_timings": [
+        {
+          "tp": "1",
+          "mode": "graph",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 167,
+          "cached_tokens": 151,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.0263812,
+          "setup_s": 0.00492207,
+          "wall_s": 6.95973,
+          "seconds": 6.92843,
+          "tok_s": 73.7541,
+          "rounds": 229,
+          "tau": 2.23144,
+          "ms": 30.2551,
+          "prefill_ms": 26.3812
+        }
+      ]
+    },
+    "prose_x3": {
+      "streams": 3,
+      "per_stream_tps": [
+        73.9,
+        74.3,
+        73.9
+      ],
+      "aggregate_tps": 73.3,
+      "ttft_s": [
+        0.06,
+        7.06,
+        14.01
+      ],
+      "tokens": [
+        512,
+        512,
+        512
+      ],
+      "server_timings": [
+        {
+          "tp": "1",
+          "mode": "graph",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 167,
+          "cached_tokens": 166,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.029204,
+          "setup_s": 0.00514884,
+          "wall_s": 6.9917,
+          "seconds": 6.95735,
+          "tok_s": 73.4475,
+          "rounds": 229,
+          "tau": 2.23144,
+          "ms": 30.3814,
+          "prefill_ms": 29.204
+        },
+        {
+          "tp": "1",
+          "mode": "graph",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 167,
+          "cached_tokens": 166,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.0297259,
+          "setup_s": 0.00472081,
+          "wall_s": 6.95343,
+          "seconds": 6.91898,
+          "tok_s": 73.8548,
+          "rounds": 229,
+          "tau": 2.23144,
+          "ms": 30.2139,
+          "prefill_ms": 29.7259
+        },
+        {
+          "tp": "1",
+          "mode": "graph",
+          "precision": "a8",
+          "wire": "fp32",
+          "prompt": "stdio",
+          "n": 167,
+          "cached_tokens": 166,
+          "draft_tp": 1,
+          "prefill": 128,
+          "pp_s": 0.0298352,
+          "setup_s": 0.00498969,
+          "wall_s": 6.98972,
+          "seconds": 6.95489,
+          "tok_s": 73.4734,
+          "rounds": 229,
+          "tau": 2.23144,
+          "ms": 30.3707,
+          "prefill_ms": 29.8352
+        }
+      ]
+    }
+  }
+}

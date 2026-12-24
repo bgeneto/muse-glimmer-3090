@@ -1,0 +1,74 @@
+# syntax=docker/dockerfile:1.7
+# Strata "glimmer15" engine (hand-written CUDA kernels for Muse Glimmer 1.5, sm_86 only) built from source, plus
+# strata_sampling.patch, which keeps DFlash-2 speculation on for temperature > 0 (upstream decodes serially then).
+# The CUDA objects are compiled without a GPU, so this builds anywhere; running needs an RTX 30-series (sm_86) card.
+#
+# Layout in the final image (the entrypoint passes --runner; glimmer_runner finds tp_probe next to itself):
+#   /opt/strata/glimmer_serve.py  glimmer_protocol.py  glimmer_vision.py  strata_proxy.py  LICENSE (upstream, MIT)
+#   /opt/strata/build/glimmer_runner  build/tp_probe  build/test_sample (GPU sampler test, needs a GPU to run)
+#   /opt/strata-venv  (tokenizers, jinja2, huggingface_hub, aiohttp and, if STRATA_VISION=on, torch + torchvision)
+#
+# The patch is written for STRATA_COMMIT below. A different commit builds only if the patch still applies.
+ARG CUDA_VERSION=13.0.3
+
+FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu24.04 AS build
+ARG STRATA_REPO=https://github.com/alesha-pro/Strata.git
+# branch muse-glimmer15-sm86, short sha bf17265
+ARG STRATA_COMMIT=bf172658fe448c9697a03ee63ec41270eeee2924
+# parallel compile jobs; 0 = all cores
+ARG JOBS=0
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates libssl-dev \
+ && rm -rf /var/lib/apt/lists/*
+# Only what the build needs: the engine (engine/src/glimmer15) and the headers it includes through ../../include.
+RUN set -eux; \
+    git init -q /src; cd /src; \
+    git remote add origin "$STRATA_REPO"; \
+    git config core.sparseCheckout true; \
+    printf '%s\n' /LICENSE /engine/include/ /engine/src/glimmer15/ > .git/info/sparse-checkout; \
+    git fetch -q --depth 1 origin "$STRATA_COMMIT"; \
+    git checkout -q FETCH_HEAD
+COPY strata_sampling.patch /strata_sampling.patch
+RUN cd /src \
+ && if ! git apply --check --directory=engine/src/glimmer15 /strata_sampling.patch; then \
+      echo "ERROR: docker/strata_sampling.patch does not apply to Strata commit $STRATA_COMMIT." >&2; \
+      echo "       It was written for bf172658fe448c9697a03ee63ec41270eeee2924. Keep STRATA_COMMIT at that value," >&2; \
+      echo "       or port the patch to the new commit first." >&2; \
+      exit 1; \
+    fi \
+ && git apply --directory=engine/src/glimmer15 /strata_sampling.patch
+WORKDIR /src/engine/src/glimmer15
+# At this upstream commit the runner no longer compiles without GLIMMER_GGUF=ON. The CPU tests (requests, sample_host)
+# run here; the GPU sampler test (test_sample) is only built, run it in the image on a GPU host.
+RUN set -eux; \
+    jobs="$JOBS"; [ "$jobs" != 0 ] || jobs="$(nproc)"; \
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=86 -DGLIMMER_GGUF=ON; \
+    cmake --build build --target runner test_requests test_sample_host -j"$jobs"; \
+    (cd build && ctest -R 'requests|sample_host' --output-on-failure); \
+    install -d /out/build; \
+    install -m 755 build/glimmer_runner build/tp_probe build/test_sample /out/build/; \
+    install -m 644 glimmer_serve.py glimmer_protocol.py glimmer_vision.py /out/; \
+    install -m 644 /src/LICENSE /out/LICENSE; \
+    ldd /out/build/glimmer_runner /out/build/test_sample
+
+FROM nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu24.04
+ARG CUDA_VERSION
+ARG STRATA_COMMIT=bf172658fe448c9697a03ee63ec41270eeee2924
+ARG STRATA_VISION=on
+# Torch's cu130 wheels bundle their own CUDA libraries; this index is only used for the vision extras.
+ARG TORCH_INDEX=https://download.pytorch.org/whl/cu130
+ENV PATH=/opt/strata-venv/bin:$PATH PYTHONUNBUFFERED=1
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 python3-venv libgomp1 libssl3t64 ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+RUN python3 -m venv /opt/strata-venv \
+ && pip install --no-cache-dir 'tokenizers==0.22.2' 'jinja2>=3.1.6,<4' 'huggingface_hub>=1,<2' aiohttp
+# glimmer_vision.py (unchanged since the previous pin) imports PIL, torch, torchvision.transforms.v2 and safetensors.
+RUN if [ "$STRATA_VISION" = "on" ]; then \
+      pip install --no-cache-dir --index-url "$TORCH_INDEX" --extra-index-url https://pypi.org/simple \
+        torch 'torchvision>=0.27' pillow safetensors; \
+    fi
+COPY --from=build /out /opt/strata
+COPY strata_proxy.py /opt/strata/strata_proxy.py
+WORKDIR /opt/strata
+RUN echo "Strata glimmer15 $(echo "$STRATA_COMMIT" | cut -c1-7) + sampled speculation, CUDA ${CUDA_VERSION}" > /BUILD_INFO

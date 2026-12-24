@@ -1,4 +1,7 @@
-.env
+# .env and every variation of it (editor swaps, backups, .env.local, prod.env...); only the example is versioned
+.env*
+*.env
+!.env.example
 models/
 logs/
 *.log

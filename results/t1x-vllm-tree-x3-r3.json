@@ -1,0 +1,71 @@
+{
+  "name": "X5-1-x3",
+  "time": "2026-12-22 15:13:26",
+  "temperature": 1.0,
+  "speed": {
+    "code_x3": {
+      "streams": 3,
+      "per_stream_tps": [
+        51.7,
+        54.6,
+        52.2
+      ],
+      "aggregate_tps": 151.7,
+      "ttft_s": [
+        0.45,
+        0.45,
+        0.45
+      ],
+      "tokens": [
+        1024,
+        1024,
+        1024
+      ],
+      "server_timings": [
+        null,
+        null,
+        null
+      ],
+      "spec": {
+        "drafts": 917,
+        "accepted": 2159,
+        "drafted": 13755,
+        "acceptance": 0.157,
+        "tokens_per_step": 3.35,
+        "ms_per_step": null
+      }
+    },
+    "prose_x3": {
+      "streams": 3,
+      "per_stream_tps": [
+        71.0,
+        62.4,
+        74.1
+      ],
+      "aggregate_tps": 182.7,
+      "ttft_s": [
+        0.41,
+        0.41,
+        0.41
+      ],
+      "tokens": [
+        1024,
+        1024,
+        1024
+      ],
+      "server_timings": [
+        null,
+        null,
+        null
+      ],
+      "spec": {
+        "drafts": 713,
+        "accepted": 2370,
+        "drafted": 10695,
+        "acceptance": 0.2216,
+        "tokens_per_step": 4.309,
+        "ms_per_step": null
+      }
+    }
+  }
+}

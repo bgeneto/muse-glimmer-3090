@@ -1,19 +1,40 @@
 # syntax=docker/dockerfile:1.7
-# vLLM day-0 Muse Glimmer image + one small Python patch so it can load the INT4 checkpoint on Ampere.
-# Nothing is compiled; the build only applies a text diff.
+# vLLM + the glimmer_q4 overlay (Cesar7220, Apache-2.0: INT8 tensor-core Triton kernels that read Meta's original
+# INT4 weights directly) + our tree-verification and vision-offload extensions (docker/glimmer_tree/). Nothing is compiled.
 #
-# The patch (Apache-2.0) adds the per-group offset used by Meta's INT4 weights to vLLM's compressed-tensors
-# WNA16 path. Source: github.com/guilhermedemelocabral/muse-glimmer-1.5-int4-vllm-ampere (vllm-patch/0001),
-# pinned to a commit and verified by checksum.
-ARG VLLM_IMAGE=vllm/vllm-openai:muse-glimmer-15
-FROM ${VLLM_IMAGE}
+# The overlay replaces vLLM files of exactly this image, so the digest is deliberately not a build arg.
+FROM vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286
 
-ADD --checksum=sha256:be332d3d94481c8f107e6083d8b915d28eb7a9cbc012490bc93a0a6aaf7caac7 \
-    https://raw.githubusercontent.com/guilhermedemelocabral/muse-glimmer-1.5-int4-vllm-ampere/2d390dbbfe2bd27c0fff12628ebcb1bb94b91d20/vllm-patch/0001-wna16-per-group-offset.diff \
-    /tmp/0001-wna16-per-group-offset.diff
+# github.com/Cesar7220/Muse-Glimmer-1.5-30B-RTX3090 pinned to a commit
+ADD https://github.com/Cesar7220/Muse-Glimmer-1.5-30B-RTX3090.git#011fabf867b1f5254286716e60ad3ad565d832e5 /tmp/glimmer
+COPY glimmer_tree/ /tmp/glimmer_tree/
 
+# Same files, same destinations as the tested launch command mounted. muse_desktop.py is not needed.
 RUN set -eux; \
-    command -v patch >/dev/null || { apt-get update; apt-get install -y --no-install-recommends patch; rm -rf /var/lib/apt/lists/*; }; \
-    site="$(python3 -c 'import os, vllm; print(os.path.dirname(os.path.dirname(vllm.__file__)))')"; \
-    patch -d "$site" -p1 < /tmp/0001-wna16-per-group-offset.diff; \
-    python3 -c 'import vllm; print("vLLM", vllm.__version__)' > /BUILD_INFO
+    site="$(python3 -c 'import importlib.util as u, os; print(os.path.dirname(os.path.dirname(u.find_spec("vllm").origin)))')"; \
+    ov=/tmp/glimmer/overlay; v="$site/vllm"; \
+    cp -r "$ov/glimmer_q4" "$ov/glimmer_q4-0.1.dist-info" "$site/"; \
+    cp "$ov/muse_glimmer.py" "$v/model_executor/models/muse_glimmer.py"; \
+    cp "$ov/streaming_parser_engine.py" "$v/parser/engine/streaming_parser_engine.py"; \
+    cp "$ov/prompt_logprob.py" "$v/v1/worker/gpu/sample/prompt_logprob.py"; \
+    cp "$ov/kv_cache_planning.py" "$v/v1/core/kv_cache_planning.py"; \
+    cp /tmp/glimmer_tree/*.py "$site/glimmer_q4/"; \
+    doc=/usr/share/doc/glimmer_q4; mkdir -p "$doc"; \
+    cp /tmp/glimmer/LICENSE /tmp/glimmer/NOTICE "$doc/"; \
+    cp /tmp/glimmer_tree/NOTICE "$doc/NOTICE.tree"; \
+    find "$site/glimmer_q4" -name __pycache__ -prune -exec rm -rf {} +; \
+    python3 -m py_compile "$site"/glimmer_q4/*.py "$v/model_executor/models/muse_glimmer.py" \
+        "$v/parser/engine/streaming_parser_engine.py" "$v/v1/worker/gpu/sample/prompt_logprob.py" \
+        "$v/v1/core/kv_cache_planning.py"; \
+    rm -rf /tmp/glimmer /tmp/glimmer_tree; \
+    echo "$(python3 -c 'import vllm; print("vLLM", vllm.__version__)') + glimmer_q4 011fabf + tree" > /BUILD_INFO
+
+# No GPU needed: the plugin entry point and the tree / vision-offload modules must import (they patch vLLM lazily).
+RUN python3 -c "import glimmer_q4, glimmer_q4.tree, glimmer_q4.tree_kernels, glimmer_q4.tree_attention, glimmer_q4.vision_offload; print('glimmer_q4 imports ok')"
+
+# compose mounts CACHE_DIR at /root/.cache
+ENV TRITON_CACHE_DIR=/root/.cache/triton \
+    OMP_NUM_THREADS=4 \
+    TORCHINDUCTOR_COMPILE_THREADS=4 \
+    VLLM_NO_USAGE_STATS=1 \
+    DO_NOT_TRACK=1

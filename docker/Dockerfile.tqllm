@@ -1,0 +1,7 @@
+# tqLLM (tqserve): the maintainer's prebuilt CUDA image, used as is (CUDA 13, sm_86/89/120).
+# compose.yaml replaces its entrypoint with ours (/entrypoint.sh, run by bash, which the Ubuntu base has),
+# so the shared .env variables are translated the same way as for the other engines.
+ARG TQLLM_IMAGE=ytan2000/tqllm:3.5.0
+FROM ${TQLLM_IMAGE}
+ARG TQLLM_IMAGE
+RUN echo "tqLLM $(echo "$TQLLM_IMAGE" | sed 's/.*://') ($TQLLM_IMAGE)" > /BUILD_INFO
